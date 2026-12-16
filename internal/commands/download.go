@@ -17,10 +17,11 @@ import (
 
 // SelectedOptionData summarizes the chosen video option returned by `sift-cli download --json`.
 type SelectedOptionData struct {
-	Index      int    `json:"index"`
-	Label      string `json:"label"`
-	Tag        string `json:"tag"`
-	Resolution int    `json:"resolution"`
+	Index           int    `json:"index"`
+	Label           string `json:"label"`
+	Tag             string `json:"tag"`
+	Resolution      int    `json:"resolution"`
+	ResolutionKnown bool   `json:"resolutionKnown"`
 }
 
 // DownloadData is the structured JSON payload returned immediately upon successful download submission.
@@ -284,6 +285,12 @@ func (a *App) runDownload(ctx context.Context, rawArgs []string) int {
 		return a.fail(parsed.Global.JSON, serr, cfg.Token)
 	}
 
+	knownRes := isKnownResolutionOption(chosen)
+	reportedRes := chosen.Res
+	if !knownRes {
+		reportedRes = 0
+	}
+
 	res := DownloadData{
 		TaskID:   task.ID,
 		Status:   task.Status,
@@ -291,10 +298,11 @@ func (a *App) runDownload(ctx context.Context, rawArgs []string) int {
 		Platform: firstNonEmpty(task.Platform, video.Platform),
 		URL:      firstNonEmpty(task.URL, targetURL),
 		SelectedOption: SelectedOptionData{
-			Index:      chosen.Index,
-			Label:      chosen.Label,
-			Tag:        chosen.Tag,
-			Resolution: chosen.Res,
+			Index:           chosen.Index,
+			Label:           chosen.Label,
+			Tag:             chosen.Tag,
+			Resolution:      reportedRes,
+			ResolutionKnown: knownRes,
 		},
 		SubtitleRequested: saveSubs,
 		Section:           section,
