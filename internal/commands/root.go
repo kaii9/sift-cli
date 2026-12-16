@@ -93,6 +93,8 @@ func (a *App) Run(ctx context.Context, args []string) int {
 		return a.runDoctor(ctx, rest)
 	case "inspect":
 		return a.runInspect(ctx, rest)
+	case "download":
+		return a.runDownload(ctx, rest)
 	case "tasks":
 		return a.runTasks(ctx, rest)
 	case "search":
@@ -162,6 +164,7 @@ Usage:
 Commands:
   doctor     Verify local Sift Engine connection, auth, and protocol version
   inspect    Classify a URL without fetching the webpage or queuing downloads
+  download   Parse a single video webpage and submit a download task
   tasks      Query local media download queue or a specific task by ID
   search     Search local Sift library titles and indexed subtitle cues
   version    Print client and protocol version
