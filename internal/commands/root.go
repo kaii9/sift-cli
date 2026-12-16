@@ -91,6 +91,12 @@ func (a *App) Run(ctx context.Context, args []string) int {
 		return a.runVersion(rest)
 	case "doctor":
 		return a.runDoctor(ctx, rest)
+	case "inspect":
+		return a.runInspect(ctx, rest)
+	case "tasks":
+		return a.runTasks(ctx, rest)
+	case "search":
+		return a.runSearch(ctx, rest)
 	default:
 		return a.fail(detectJSONIntent(args), output.NewError(
 			"INVALID_ARGUMENT",
@@ -155,6 +161,9 @@ Usage:
 
 Commands:
   doctor     Verify local Sift Engine connection, auth, and protocol version
+  inspect    Classify a URL without fetching the webpage or queuing downloads
+  tasks      Query local media download queue or a specific task by ID
+  search     Search local Sift library titles and indexed subtitle cues
   version    Print client and protocol version
 
 Global Flags:

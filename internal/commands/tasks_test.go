@@ -1,0 +1,187 @@
+package commands
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"net/http"
+	"os"
+	"path/filepath"
+	"testing"
+
+	"github.com/kaii9/sift-cli/internal/engine"
+	"github.com/kaii9/sift-cli/internal/output"
+)
+
+func TestTasksSingleListWarningsFailedAndNotFound(t *testing.T) {
+	dir := t.TempDir()
+	videoPath := filepath.Join(dir, "Sift Workshop.mp4")
+	srtPath := filepath.Join(dir, "Sift Workshop.en.srt")
+	missingVideoPath := filepath.Join(dir, "Deleted.mp4")
+
+	if err := os.WriteFile(videoPath, []byte("mp4-bytes-123456"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(srtPath, []byte("1\n00:00:00,000 --> 00:00:04,000\nShutter priority\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	mockTasks := []engine.MediaTask{
+		{
+			ID:         "vid-1",
+			NumericID:  1,
+			Title:      "Sift Workshop",
+			Platform:   "网页",
+			URL:        "http://127.0.0.1:18080/lesson.html",
+			Quality:    "360P [片段 0m06s-0m10s]",
+			Kind:       "video",
+			Status:     "done",
+			StatusText: "已完成",
+			Progress:   1.0,
+			Filepath:   videoPath,
+			PackageDir: dir,
+			FileExists: true,
+			SaveSubs:   true,
+			Section:    []float64{6, 10},
+			Extras:     []string{srtPath},
+			OwnedFiles: []string{videoPath},
+		},
+		{
+			ID:         "vid-2",
+			NumericID:  2,
+			Title:      "No Subtitles Video",
+			Platform:   "网页",
+			URL:        "http://127.0.0.1:18080/nosub.html",
+			Kind:       "video",
+			Status:     "done",
+			Progress:   1.0,
+			Filepath:   videoPath,
+			FileExists: true,
+			SaveSubs:   true,
+			Extras:     []string{},
+		},
+		{
+			ID:         "vid-3",
+			NumericID:  3,
+			Title:      "Failed Task",
+			Platform:   "YouTube",
+			URL:        "https://youtube.com/watch?v=fail",
+			Kind:       "video",
+			Status:     "failed",
+			StatusText: "失败",
+			Error:      "需要登录后访问",
+			NeedsLogin: true,
+			FileExists: true, // engine default for non-done tasks; CLI must normalize to false
+		},
+		{
+			ID:         "vid-4",
+			NumericID:  4,
+			Title:      "Deleted File Task",
+			Platform:   "网页",
+			Kind:       "video",
+			Status:     "done",
+			Progress:   1.0,
+			Filepath:   missingVideoPath,
+			FileExists: true, // stale/mock; CLI checks os.Stat too
+		},
+	}
+
+	rawResult, _ := json.Marshal(map[string]any{"result": mockTasks})
+	newApp := func() (*App, *bytes.Buffer, *bytes.Buffer) {
+		var out, errBuf bytes.Buffer
+		return &App{
+			Stdout:    &out,
+			Stderr:    &errBuf,
+			LookupEnv: envLookup(map[string]string{"SIFT_TOKEN": "tok-tasks", "SIFT_PORT": "18787"}),
+			Transport: testRoundTripper(func(r *http.Request) (*http.Response, error) {
+				return jsonResp(http.StatusOK, string(rawResult)), nil
+			}),
+		}, &out, &errBuf
+	}
+
+	// 1. Single done task with subtitle delivered
+	app, out, _ := newApp()
+	if code := app.Run(context.Background(), []string{"tasks", "--json", "vid-1"}); code != output.ExitOK {
+		t.Fatalf("expected exit 0, got %d (%s)", code, out.String())
+	}
+	var env1 struct {
+		Ok       bool             `json:"ok"`
+		Data     TaskView         `json:"data"`
+		Warnings []output.Warning `json:"warnings"`
+	}
+	if err := json.Unmarshal(out.Bytes(), &env1); err != nil {
+		t.Fatal(err)
+	}
+	if !env1.Ok || env1.Data.TaskID != "vid-1" || !env1.Data.File.Exists || !env1.Data.SubtitlesDelivered || len(env1.Data.Attachments) != 1 || len(env1.Warnings) != 0 {
+		t.Fatalf("unexpected vid-1 result: %+v", env1)
+	}
+
+	// 2. Numeric ID lookup ("2" -> "vid-2") with SUBTITLE_MISSING warning
+	app, out, _ = newApp()
+	if code := app.Run(context.Background(), []string{"tasks", "--json", "2"}); code != output.ExitOK {
+		t.Fatalf("expected exit 0, got %d", code)
+	}
+	var env2 struct {
+		Ok       bool             `json:"ok"`
+		Data     TaskView         `json:"data"`
+		Warnings []output.Warning `json:"warnings"`
+	}
+	_ = json.Unmarshal(out.Bytes(), &env2)
+	if !env2.Ok || env2.Data.SubtitlesDelivered || len(env2.Warnings) != 1 || env2.Warnings[0].Code != "SUBTITLE_MISSING" {
+		t.Fatalf("expected SUBTITLE_MISSING warning, got %+v", env2)
+	}
+
+	// 3. Failed task: query itself succeeds (exit 0, ok=true), data.status == "failed", file.exists == false
+	app, out, _ = newApp()
+	if code := app.Run(context.Background(), []string{"tasks", "--json", "vid-3"}); code != output.ExitOK {
+		t.Fatalf("expected exit 0 when querying failed task, got %d", code)
+	}
+	var env3 struct {
+		Ok   bool     `json:"ok"`
+		Data TaskView `json:"data"`
+	}
+	_ = json.Unmarshal(out.Bytes(), &env3)
+	if !env3.Ok || env3.Data.Status != "failed" || !env3.Data.NeedsLogin || env3.Data.File.Exists || env3.Data.Error == "" {
+		t.Fatalf("unexpected failed task view: %+v", env3)
+	}
+
+	// 4. Missing primary file on done task -> file.exists=false + PRIMARY_FILE_MISSING warning
+	app, out, _ = newApp()
+	if code := app.Run(context.Background(), []string{"tasks", "--json", "vid-4"}); code != output.ExitOK {
+		t.Fatalf("expected exit 0, got %d", code)
+	}
+	var env4 struct {
+		Ok       bool             `json:"ok"`
+		Data     TaskView         `json:"data"`
+		Warnings []output.Warning `json:"warnings"`
+	}
+	_ = json.Unmarshal(out.Bytes(), &env4)
+	if env4.Data.File.Exists || len(env4.Warnings) != 1 || env4.Warnings[0].Code != "PRIMARY_FILE_MISSING" {
+		t.Fatalf("expected PRIMARY_FILE_MISSING warning and file.exists=false, got %+v", env4)
+	}
+
+	// 5. Missing task ID -> TASK_NOT_FOUND (exit 5)
+	app, out, _ = newApp()
+	if code := app.Run(context.Background(), []string{"tasks", "--json", "vid-999"}); code != output.ExitSubmissionOrTaskError {
+		t.Fatalf("expected exit 5 for missing task, got %d (%s)", code, out.String())
+	}
+	var env5 output.Envelope
+	_ = json.Unmarshal(out.Bytes(), &env5)
+	if env5.Ok || env5.Error == nil || env5.Error.Code != "TASK_NOT_FOUND" {
+		t.Fatalf("expected TASK_NOT_FOUND, got %+v", env5)
+	}
+
+	// 6. Full task list
+	app, out, _ = newApp()
+	if code := app.Run(context.Background(), []string{"tasks", "--json"}); code != output.ExitOK {
+		t.Fatalf("expected exit 0, got %d", code)
+	}
+	var env6 struct {
+		Ok   bool         `json:"ok"`
+		Data TaskListData `json:"data"`
+	}
+	_ = json.Unmarshal(out.Bytes(), &env6)
+	if !env6.Ok || env6.Data.Count != 4 || len(env6.Data.Tasks) != 4 {
+		t.Fatalf("unexpected task list: %+v", env6)
+	}
+}
