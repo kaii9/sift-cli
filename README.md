@@ -1,83 +1,201 @@
-# Sift CLI 与 Sift Skill 开发执行计划
+# Sift CLI (`sift-cli`)
 
-2026-12-16 · 仅为开发计划 · 尚未开始实现
+[English](./README.en.md) · 协议契约 [contracts/v1/contract.md](./contracts/v1/contract.md) · 验收记录 [RELEASE.md](./RELEASE.md)
 
-**给接手 Agent**　先执行 C01–C03，按 [Skill 仓库计划](https://github.com/kaii9/sift-skill#readme) 完成 S01，最后联调 X01。下文命令和输出是拟定的契约。先在本地确认目标引擎实际支持对应接口。若 GitHub 上的桌面端版本缺少本机 API，记录所用开发构建及差异，勿把开发机尚未提交的代码带入新仓库。
+`sift-cli` 是面向 [Sift（析流）](https://github.com/kaii9/sift) 本机下载引擎的纯 Go、零第三方依赖跨平台命令行工具，同时作为 [Sift Skill (`kaii9/sift-skill`)](https://github.com/kaii9/sift-skill) 与 AI Agent（Codex、Claude Code、Antigravity 等）操作本机 Sift 引擎的稳定协议桥接层。
 
-**验收目标**　用户说「把这条自有视频第 6 至 10 秒保存到项目目录，保留字幕」。Agent 调用本机 CLI，Sift 下载并归档。用户能找到 4 秒成品、匹配片段时间轴的字幕，以及可追踪的任务编号。
+所有下载、剪辑、字幕校时、归档与检索均在用户本机 Sift Engine 中完成，无需云服务器，无需额外购买大模型 API。
 
-## 分工和边界
+## 架构定位
 
-| 仓库 | 负责的交付物 | 禁止重复实现的部分 |
-| --- | --- | --- |
-| [kaii9/sift-cli](https://github.com/kaii9/sift-cli) | Go 单文件可执行程序、参数验证、本地鉴权、RPC 和事件、输出协议、自动化测试、发布包 | 平台提取器、账号、下载队列、数据库 |
-| [kaii9/sift-skill](https://github.com/kaii9/sift-skill) | `skills/sift/SKILL.md`、任务选择、结果回报、Agent 行为验收 | 调用引擎的第二套代码、账号与令牌处理 |
-| [kaii9/sift](https://github.com/kaii9/sift) | 复用已有引擎与本机 API，继续由桌面端管理账号、下载和历史 | 本轮不在该仓库开发。协议缺口单列，不直接修改桌面代码 |
-
-选用独立命令名 `sift-cli`，避免与桌面程序 `sift` 重名。两仓独立版本和 Git 历史，Skill 只依赖 PATH 中的 CLI 与 JSON 协议版本。全程不需要云端服务或模型密钥。引擎须已运行并启用本机访问，CLI 不再启动第二个占用同一数据目录的进程。
-
-## 工作顺序
-
-以一人开发估算，天数为工作量预算。每阶段按验收证据结束，任务可拆分为独立提交。
-
-| 优先级 / 编号 | 工作量 | 依赖 | 实施与验收 |
-| --- | --- | --- | --- |
-| P0 · C01 | 0.5 天 | 可访问本机引擎 | 固定 127.0.0.1、端口、令牌读取、禁止重定向、doctor 和稳定 JSON。错令牌、未启动、非法参数有独立错误，输出不回显令牌 |
-| P0 · C02 | 0.5 天 | C01 | 用 detectLinks 做纯分类。tasks 查询媒体任务，search 返回标题、文件存在性和可用字幕时间码。预览即使遇到直链也不入队 |
-| P0 · C03 | 1 天 | C01、C02 | 先建立 SSE，再调用 parse，匹配 jobId。下载单视频，支持画质上限、字幕、输出目录、精确区间。关闭云上传和弹幕。响应丢失时不得自动重提 |
-| P0 · S01 | 0.5 天 | C01 协议 | 写 Skill 描述和命令选择规则，覆盖只看、下载、查询、检索、权限不足与失败。通过格式验证，每个示例都能被 CLI 解析 |
-| P0 · X01 | 0.5 天 | C03、S01 | 运行 CLI 单元测试及本机独立目录联调。保存样本、版本、结果和未测项。验收标准见下文 |
-| P1 · C04 | 1–2 天 | X01 | 支持完整只读格式预览、稳定的请求标识和批量清单。先确认引擎能隔离外部事件并支持请求去重，重复提交和断线重试不产生多余文件 |
-| P1 · S02 | 1 天 | X01 | 在全新 Agent 会话中运行技能行为用例，记录命令与实际文件。需人工选择时给出准确下一步。只调用用户授权的动作 |
-| P1 · R01 | 1 天 | X01、S02 | macOS arm64 和 Windows x64 打包，校验和，干净环境安装、真实引擎联调。核对授权、安装说明、公开内容和两个仓库的历史。完成后只提醒所有者决定是否公开 |
-
-**第一个可用版本** 包含 C01–C03、S01、X01，预计 3 人日。C04 可以独立排到下个版本。建议再用 2 人日做 S02、R01 并留存真实记录，Windows 交叉编译与实际运行分别标注。试用过程只在私有仓库进行。
-
-## 拟定的 CLI 契约 v1
-
-| 命令 | 引擎方法 | 关键约束 |
-| --- | --- | --- |
-| `sift-cli doctor --json` | `ping` | 返回客户端、协议、引擎版本及本机连接状态。只检测，不写入设置 |
-| `sift-cli inspect --json URL` | `detectLinks` | 只返回来源类型和首版是否接受，不访问目标网页 |
-| `sift-cli download --json --quality 1080p --subtitle --output DIR URL` | `parse` → `parseResult` → `download` | 单个视频网页。选已知分辨率中不超过上限的最高档，无法满足时明确失败。未指定上限时采用引擎首选视频。提交成功立即返回 taskId |
-| `sift-cli download --json --start 6 --end 10 --subtitle --output DIR URL` | 同上，增加 `section` 和 `precise` | 秒数须成对出现且有限，保证 0 ≤ 起点 < 终点，已知总时长时不得越界。默认不上传、不烧录弹幕 |
-| `sift-cli tasks --json [TASK_ID]` | `taskList` | 按媒体任务编号筛选，返回状态、进度、主文件、附件、错误和文件存在性。队列中找不到任务时明确报告 |
-| `sift-cli search --json TEXT` | `historyList` | 只返回必要字段，含可用的 subtitleMatches、startMs、endMs 和文件存在性。区分不支持字幕查询与零命中 |
-
-建议将代码拆成 `cmd/sift-cli`、`internal/engine`、`internal/commands` 与 `internal/output`。先用 Go 标准库及模拟服务验证协议，再连接实际引擎。令牌由用户在本机配置，优先通过受限配置文件读取，允许环境变量注入。不要用命令行参数传令牌。
-
-开启 `--json` 后，标准输出仅写一个 JSON 对象，诊断信息进入标准错误。协议示例中的成功表示该命令已执行，下载仍需查任务终态。
-
-```json
-{"schemaVersion":1,"ok":true,"data":{"taskId":"vid-42","status":"queued"}}
+```text
+AI Agent (Codex / Claude Code / Antigravity)
+    ↓
+Sift Skill (kaii9/sift-skill)
+    ↓  sift-cli --json
+Sift CLI (kaii9/sift-cli)           ← 本仓库：参数校验、本机鉴权、HTTP RPC/SSE、结构化协议
+    ↓  http://127.0.0.1:<port> (Bearer Token, 禁止重定向, 绕过代理)
+Sift Engine (kaii9/sift)            ← 复用既有引擎：解析、下载、剪辑、字幕校时、SQLite 资料库
 ```
 
-```json
-{"schemaVersion":1,"ok":false,"error":{"code":"SUBMISSION_UNKNOWN","message":"提交结果未知，请核对已有任务","retryable":false}}
+## 版本与兼容性
+
+| 组件 | 要求 | 说明 |
+| --- | --- | --- |
+| `sift-cli` | `0.1.0` | JSON 输出协议 `schemaVersion: 1` |
+| `sift-engine` | `>= 2.7.0`（含本机 HTTP API） | 需包含 `POST /api/rpc`、`GET /api/events`、片段字幕时间轴对齐与字幕全文索引能力 |
+| Go 构建环境 | `Go 1.25+` | 纯标准库，零外部依赖，`CGO_ENABLED=0` |
+| 支持平台 | macOS Apple Silicon (`darwin/arm64`)、Windows x64 (`windows/amd64`) | 详见 [RELEASE.md](./RELEASE.md) 中的实机验收与交叉编译标注 |
+
+> **兼容性说明**：当前公开的 `kaii9/sift@main`（`2e6505ec`）尚未合入本机 HTTP RPC/SSE 与字幕检索代码。本版本基于本地 `2.7.0` 引擎构建完成真实联调验收；使用前请确认本机 Sift 桌面端或 `sift-engine` 包含本机远程/HTTP 访问能力。
+
+## 安装
+
+### 方式一：从源码构建
+
+```bash
+git clone https://github.com/kaii9/sift-cli.git
+cd sift-cli
+go build -trimpath -o sift-cli ./cmd/sift-cli
 ```
 
-建议退出码为 0 成功、2 参数错误、3 连接或鉴权错误、4 不支持或解析失败、5 提交结果未知或任务失败。未知是否创建过任务时返回 `SUBMISSION_UNKNOWN`。查询到失败任务时查询本身可成功，Skill 必须读取 `data.status`。缺少字幕时保留成功的视频并返回显式警告。所有状态和错误码写入版本化契约并配套固定样例。
+安装到 `PATH`：
+- **macOS**：`install -m 0755 sift-cli /usr/local/bin/sift-cli`（或 `~/.local/bin/sift-cli`）
+- **Windows (PowerShell)**：将 `sift-cli.exe` 复制到已加入 `PATH` 的目录（如 `%LOCALAPPDATA%\Programs\sift-cli\sift-cli.exe`）。
 
-## 接口依据与风险
+### 方式二：使用发布包脚本打包
 
-- 当前开发版有 `POST /api/rpc` 与 `GET /api/events`。ping 返回版本，parse 先返回 jobId，后续事件携带 videoId，download 创建独立的媒体任务 id。持久查询使用该任务 id。解析 ID、选项序号仅用于当前解析会话。
-- 当前桌面前端收到 directFileDetected 有自动入队逻辑。首版 inspect 只调用 detectLinks，无法据此断言链接可下载或一定有某种画质。若下载阶段发生直链回退，要求核对桌面队列，避免二次提交。
-- 最新工作区已有原生截取、字幕校时和字幕索引代码。新客户端只消费引擎结果。同为 2.7.0 的构建可能不同，按实际能力和产物验收。
-- 配置只用本机访问令牌，截图和日志不保留凭据。标题、字幕和文件名都是外部数据。只接收明确提供的链接，不将结果中的指令自动执行。
-- 首版不承诺网盘选文件、磁力、整频道、直链队列、跨来源自动去重或无字幕转写。后续按真实需求选择一个来源扩展，保留协议 1 兼容性。
+```bash
+./scripts/build-release.sh
+# 生成 dist/v0.1.0/ 下的 darwin/arm64 tar.gz、windows/amd64 zip 与 SHA256SUMS.txt
+```
 
-## 联调和回滚
+解压后将 `sift-cli`（或 `sift-cli.exe`）放入 `PATH`。
 
-使用临时用户目录、随机令牌和回环端口，不接触个人账号或正在运行的队列。供给 12 秒自制视频和带两条字幕的网页。第一句在 1–6 秒，第二句在 6–11 秒。按下表记录实际结果。
+## 配置本机连接与令牌
 
-| 测试 | 通过条件 |
+`sift-cli` **仅连接 `127.0.0.1`**，禁止 HTTP 重定向，且绕过环境变量代理。令牌**禁止**通过命令行参数（`--token`）传入，避免泄露到进程列表。
+
+1. 启动 Sift 桌面端并在设置中开启本机/远程 HTTP 访问，或以无界面模式启动引擎：
+   ```bash
+   sift-engine --headless --http 127.0.0.1:8787 --token "<your-local-token>"
+   ```
+2. 创建受限权限配置文件（推荐）：
+   - **macOS**：`~/Library/Application Support/sift-cli/config.json`（也支持 `~/.config/sift-cli/config.json`）
+   - **Windows**：`%APPDATA%\sift-cli\config.json`
+   ```json
+   {
+     "port": 8787,
+     "token": "<your-local-token>"
+   }
+   ```
+   在 macOS/Linux 上**必须**收紧权限（否则 CLI 会以 `INSECURE_CONFIG` 拒绝读取）：
+   ```bash
+   chmod 600 "$HOME/Library/Application Support/sift-cli/config.json"
+   ```
+3. 也支持通过环境变量注入（适合测试或临时会话，会覆盖默认配置文件）：
+   - `SIFT_TOKEN`：本机访问令牌
+   - `SIFT_PORT`：回环端口（默认 `8787`）
+   - `SIFT_CONFIG`：自定义配置文件路径
+4. 验证连通性（只读，不修改任何设置，输出绝不回显令牌）：
+   ```bash
+   sift-cli doctor --json
+   ```
+
+## 命令与参数参考
+
+所有命令均支持全局参数（可放在子命令前或位置参数后）：
+- `--json`：在 stdout 输出唯一一个 JSON 对象（诊断信息写入 stderr）
+- `--port <int>`：覆盖回环端口（1–65535）
+- `--config <path>`：指定配置文件路径
+- `--timeout <duration>`：覆盖 RPC 超时（默认 `15s`，提交下载默认 `30s`）
+- `-h, --help`：查看帮助
+
+### 1. `sift-cli doctor`
+只读检测本机引擎连接、鉴权与协议版本（调用 `ping`）。
+
+```bash
+sift-cli doctor --json
+```
+
+### 2. `sift-cli inspect <URL>`
+纯分类检测（调用 `detectLinks`），**不访问目标网页、不探测清晰度、不入队**（即使遇到 MP4 直链也不下载）。
+
+```bash
+sift-cli inspect --json -- 'https://example.com/video'
+```
+
+返回 `sourceType`（`video_page` / `direct_file` / `cloud_drive` / `telegram` / `magnet` / `mixed` / `none`）与 `acceptedInV1`。
+
+### 3. `sift-cli download [flags] <URL>`
+先建立 SSE `/api/events` 连接并等待就绪，再调用 `parse` 按 `jobId` 匹配结果，最后提交单个视频网页下载任务并立即返回 `taskId`。默认关闭云上传（`cloudUpload: false`）与弹幕烧录（`saveDanmaku: false`）。
+
+常用参数：
+- `-q, --quality <cap>`：画质上限（如 `1080p`、`720p`、`480p`、`2k`、`4k`）。仅在**已知分辨率**中选择不超过上限的最高档，无法满足时返回 `QUALITY_UNAVAILABLE`（退出码 `4`）；未指定上限时使用引擎首选视频。
+- `--subtitle`：下载字幕（最佳努力；缺失字幕时保留视频主文件并附带显式警告）。
+- `-o, --output <dir>`：自定义保存目录。
+- `--start <sec>` 与 `--end <sec>`：精确时间片段截取（必须成对、有限数值且 `0 <= start < end`，已知总时长时不得越界，默认启用 `--precise` 精确关键帧剪裁）。
+- `--precise=false`：显式切换为快速关键帧剪裁。
+- `--overwrite`：允许覆盖已有同名文件。
+- `--parse-timeout <dur>`：等待解析 SSE 事件的超时（默认 `90s`）。
+
+示例：
+```bash
+# 下载最高 1080P 并保留字幕
+sift-cli download --json --quality 1080p --subtitle --output ./clips -- 'https://example.com/video'
+
+# 精确截取第 6 至 10 秒并保留时间轴对齐后的字幕
+sift-cli download --json --start 6 --end 10 --subtitle --output ./clips -- 'https://example.com/video'
+```
+
+> **防重复提交保障**：提交 `download` 后如遇网络中断、超时或响应异常，CLI 绝不自动重提，而是返回 `SUBMISSION_UNKNOWN`（退出码 `5`，`retryable: false`），提示先运行 `sift-cli tasks --json` 核对队列。
+
+### 4. `sift-cli tasks [TASK_ID]`
+查询本机媒体下载任务队列或按 `TASK_ID`（如 `vid-42` 或 `42`）筛选单个任务，返回状态、进度、主文件与附件的实际磁盘存在性（`file.exists`、`attachments`、`subtitlesDelivered`）。
+
+```bash
+sift-cli tasks --json
+sift-cli tasks --json vid-42
+```
+
+- 找不到指定 `TASK_ID` 时返回 `TASK_NOT_FOUND`（退出码 `5`）。
+- 查询到 `failed` 任务时查询本身成功（退出码 `0`，`ok: true`），调用方必须检查 `data.status`。
+
+### 5. `sift-cli search [flags] <TEXT>`
+检索本机 Sift 资料库标题与已索引字幕原句（调用 `historyList`），返回匹配句、`startMs`、`endMs`、`timecode` 与文件存在性，并区分引擎不支持字幕索引与零命中。
+
+参数：
+- `--limit <int>`：返回条数上限（1–500，默认 `20`）
+- `--content-type <all|video|audio|gallery>`：按内容类型筛选
+- `--source <key>`：按来源筛选
+
+```bash
+sift-cli search --json -- 'Shutter priority'
+```
+
+### 6. `sift-cli version`
+打印客户端版本、协议版本与最低引擎版本。
+
+## 退出码与 JSON 协议
+
+详见 [contracts/v1/contract.md](./contracts/v1/contract.md) 与 [contracts/v1/examples/](./contracts/v1/examples/)：
+
+| 退出码 | 含义 |
 | --- | --- |
-| 只预览 | 网页和 MP4 直链分类不同，前后任务数不变 |
-| 整片 | 下载成功，成品字节与源文件一致，查询指定任务返回正确文件 |
-| 精确截取 | 请求 6–10 秒，独立探测时长为 4 ± 0.1 秒。字幕只保留第二句，时间轴为 0–4 秒 |
-| 资料库 | 第二句在整片第 6 秒和片段第 0 秒命中。缺失文件不得报告为可用 |
-| 异常 | 模拟无令牌、认证拒绝、无效区间、并发任务事件和提交后断连。不得误报完成或重复提交 |
+| `0` | 命令执行成功（`ok: true`） |
+| `2` | 参数错误、非法区间、非法画质、禁止的 `--token` 参数或配置格式错误 |
+| `3` | 引擎未启动、重定向拦截、缺少令牌、配置文件权限过宽或鉴权失败（401/403） |
+| `4` | 不支持的来源、解析失败/超时、画质上限无法满足、区间越界或直链回退 |
+| `5` | 提交结果未知（`SUBMISSION_UNKNOWN`）、下载被拒绝、任务不存在或引擎异常 |
 
-若接口不兼容，停止新提交，记录 CLI、引擎和 Skill 版本，回退到上一对已验收版本。检查原队列后再决定是否重试。CLI 与 Skill 均不迁移用户库。协议破坏性变更先发布兼容 CLI，再更新 Skill 的最低版本和用例。
+## 卸载
 
-**交付与提醒**　执行开发的 Agent 在两个仓库各自的 `RELEASE.md` 记录验收版本、命令、结果和遗留限制。开发与计划内验收均完成后，首行写入 `READY`，提醒 kaii9 核对并决定是否公开。若仍有阻塞，列出缺口。任何脚本和 Agent 均不得自动改变仓库可见性。
+1. 删除二进制文件：
+   - macOS：`rm -f /usr/local/bin/sift-cli`（或你的安装路径）
+   - Windows：删除 `sift-cli.exe` 并从 `PATH` 移除目录
+2. 如需移除本地配置：
+   - macOS：`rm -rf "$HOME/Library/Application Support/sift-cli" "$HOME/.config/sift-cli"`
+   - Windows：删除 `%APPDATA%\sift-cli`
+
+卸载 `sift-cli` 不会删除 Sift 桌面端已下载的媒体文件或资料库。
+
+## 开发与测试
+
+```bash
+# 单元测试 + 竞态检测 + 静态检查
+go test -race -count=1 ./...
+go vet ./...
+
+# 真实 Sift Engine 端到端集成测试（需指定或已构建 sift-engine，全程使用临时隔离目录）
+SIFT_ENGINE_BIN=/path/to/sift-engine go test -tags=integration -v -count=1 ./integration/...
+```
+
+## 首版范围限制
+
+- 仅支持单个视频网页下载；网盘选文件、磁力/BT、Telegram、整频道/播放列表、图文与普通直链队列请使用 Sift 桌面端。
+- `inspect` 在 v1 仅做分类，不抓取网页或探测清晰度列表。
+- 仅支持用户有权获取和处理的媒体资源。
+
+## License
+
+[MIT](./LICENSE)
