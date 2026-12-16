@@ -1,0 +1,1 @@
+{"schemaVersion":1,"ok":false,"error":{"code":"SUBMISSION_UNKNOWN","message":"提交结果未知，请核对已有任务（运行 sift-cli tasks --json）","retryable":false,"details":{"action":"Run `sift-cli tasks --json` before deciding whether to retry.","reason":"connection interrupted or timed out after sending download request"}}}

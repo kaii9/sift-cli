@@ -1,0 +1,163 @@
+package commands
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"io"
+	"net"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"syscall"
+	"testing"
+
+	"github.com/kaii9/sift-cli/internal/output"
+)
+
+type testRoundTripper func(*http.Request) (*http.Response, error)
+
+func (f testRoundTripper) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func jsonResp(status int, body string) *http.Response {
+	return &http.Response{
+		StatusCode: status,
+		Header:     http.Header{"Content-Type": []string{"application/json"}},
+		Body:       io.NopCloser(strings.NewReader(body)),
+	}
+}
+
+func envLookup(m map[string]string) func(string) (string, bool) {
+	return func(k string) (string, bool) {
+		v, ok := m[k]
+		return v, ok
+	}
+}
+
+func TestDoctorJSONSuccessAndNoTokenEcho(t *testing.T) {
+	secret := "top-secret-local-token-abc123"
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "config.json")
+	if err := os.WriteFile(cfgPath, []byte(`{"port":18787,"token":"`+secret+`"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	var stdout, stderr bytes.Buffer
+	app := &App{
+		Stdout:    &stdout,
+		Stderr:    &stderr,
+		LookupEnv: envLookup(nil),
+		Transport: testRoundTripper(func(r *http.Request) (*http.Response, error) {
+			if r.URL.String() != "http://127.0.0.1:18787/api/rpc" {
+				t.Fatalf("unexpected URL: %s", r.URL.String())
+			}
+			if r.Header.Get("Authorization") != "Bearer "+secret {
+				return jsonResp(http.StatusUnauthorized, `{"error":"unauthorized"}`), nil
+			}
+			return jsonResp(http.StatusOK, `{"result":"2.7.0"}`), nil
+		}),
+	}
+
+	code := app.Run(context.Background(), []string{"doctor", "--json", "--config", cfgPath})
+	if code != output.ExitOK {
+		t.Fatalf("expected exit 0, got %d (stdout=%s stderr=%s)", code, stdout.String(), stderr.String())
+	}
+	if strings.Contains(stdout.String(), secret) || strings.Contains(stderr.String(), secret) {
+		t.Fatalf("secret token leaked in output!")
+	}
+
+	var env struct {
+		SchemaVersion int        `json:"schemaVersion"`
+		Ok            bool       `json:"ok"`
+		Data          DoctorData `json:"data"`
+	}
+	if err := json.Unmarshal(stdout.Bytes(), &env); err != nil {
+		t.Fatalf("invalid JSON: %v (%s)", err, stdout.String())
+	}
+	if env.SchemaVersion != 1 || !env.Ok || env.Data.EngineVersion != "2.7.0" || !env.Data.Connected || !env.Data.Authenticated || env.Data.TokenSource != "config_file" {
+		t.Fatalf("unexpected doctor payload: %+v", env)
+	}
+}
+
+func TestDoctorRejectsTokenCLIFlag(t *testing.T) {
+	var stdout, stderr bytes.Buffer
+	app := &App{Stdout: &stdout, Stderr: &stderr, LookupEnv: envLookup(nil)}
+
+	code := app.Run(context.Background(), []string{"doctor", "--json", "--token", "secret-val"})
+	if code != output.ExitInvalidArgs {
+		t.Fatalf("expected exit 2, got %d", code)
+	}
+	if strings.Contains(stdout.String(), "secret-val") || strings.Contains(stderr.String(), "secret-val") {
+		t.Fatalf("token leaked in error output")
+	}
+	var env output.Envelope
+	if err := json.Unmarshal(stdout.Bytes(), &env); err != nil {
+		t.Fatalf("invalid JSON: %v", err)
+	}
+	if env.Ok || env.Error == nil || env.Error.Code != "INVALID_ARGUMENT" {
+		t.Fatalf("expected INVALID_ARGUMENT error envelope, got %+v", env)
+	}
+}
+
+func TestDoctorWrongTokenAndEngineStopped(t *testing.T) {
+	secret := "wrong-secret-000"
+	// 1. Wrong token -> AUTH_FAILED (exit 3)
+	var stdout1, stderr1 bytes.Buffer
+	app1 := &App{
+		Stdout:    &stdout1,
+		Stderr:    &stderr1,
+		LookupEnv: envLookup(map[string]string{"SIFT_TOKEN": secret, "SIFT_PORT": "18788"}),
+		Transport: testRoundTripper(func(r *http.Request) (*http.Response, error) {
+			return jsonResp(http.StatusUnauthorized, `{"error":"invalid token `+secret+`"}`), nil
+		}),
+	}
+	code1 := app1.Run(context.Background(), []string{"--json", "doctor"})
+	if code1 != output.ExitConnectionOrAuth {
+		t.Fatalf("expected exit 3, got %d", code1)
+	}
+	if strings.Contains(stdout1.String(), secret) {
+		t.Fatalf("secret leaked in AUTH_FAILED output")
+	}
+	var env1 output.Envelope
+	_ = json.Unmarshal(stdout1.Bytes(), &env1)
+	if env1.Ok || env1.Error == nil || env1.Error.Code != "AUTH_FAILED" {
+		t.Fatalf("expected AUTH_FAILED, got %+v", env1)
+	}
+
+	// 2. Engine stopped -> ENGINE_UNREACHABLE (exit 3)
+	var stdout2, stderr2 bytes.Buffer
+	app2 := &App{
+		Stdout:    &stdout2,
+		Stderr:    &stderr2,
+		LookupEnv: envLookup(map[string]string{"SIFT_TOKEN": secret, "SIFT_PORT": "18788"}),
+		Transport: testRoundTripper(func(r *http.Request) (*http.Response, error) {
+			return nil, &net.OpError{Op: "dial", Net: "tcp", Err: syscall.ECONNREFUSED}
+		}),
+	}
+	code2 := app2.Run(context.Background(), []string{"doctor", "--json"})
+	if code2 != output.ExitConnectionOrAuth {
+		t.Fatalf("expected exit 3, got %d", code2)
+	}
+	var env2 output.Envelope
+	_ = json.Unmarshal(stdout2.Bytes(), &env2)
+	if env2.Ok || env2.Error == nil || env2.Error.Code != "ENGINE_UNREACHABLE" || !env2.Error.Retryable {
+		t.Fatalf("expected retryable ENGINE_UNREACHABLE, got %+v", env2)
+	}
+}
+
+func TestInvalidArgumentsAndUnknownCommand(t *testing.T) {
+	var stdout, stderr bytes.Buffer
+	app := &App{Stdout: &stdout, Stderr: &stderr, LookupEnv: envLookup(nil)}
+
+	code := app.Run(context.Background(), []string{"doctor", "--json", "extra-arg"})
+	if code != output.ExitInvalidArgs {
+		t.Fatalf("expected exit 2 for extra arg, got %d", code)
+	}
+
+	stdout.Reset()
+	code = app.Run(context.Background(), []string{"nonexistent", "--json"})
+	if code != output.ExitInvalidArgs {
+		t.Fatalf("expected exit 2 for unknown command, got %d", code)
+	}
+}
