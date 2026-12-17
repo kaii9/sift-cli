@@ -25,7 +25,7 @@ Sift Engine (kaii9/sift)            ← Existing engine: parsing, downloading, c
 | Go Toolchain | `Go 1.25+` | Pure Go standard library, zero external modules, `CGO_ENABLED=0` |
 | Platforms | macOS Apple Silicon (`darwin/arm64`), Windows x64 (`windows/amd64`) | See [RELEASE.md](./RELEASE.md) for runtime-verified vs cross-compiled status |
 
-> **Engine build note**: Public `kaii9/sift@main` (`2e6505ec`) does not yet include the local HTTP RPC/SSE and subtitle search indexing changes. End-to-end verification in this release ran against the local `2.7.0` engine build containing those APIs.
+> **Engine build note**: `kaii9/sift@main` (`dff5ce4` and newer) includes the local HTTP RPC/SSE API, clipped subtitle time-alignment, subtitle full-text search indexing, and P1 capability endpoints (`capabilities`, `clientRequestId`, read-only/isolated `parse`). Make sure local/remote HTTP access is enabled in Sift desktop or headless `sift-engine`.
 
 ## Installation
 
@@ -45,19 +45,20 @@ Place the binary on your `PATH`:
 
 ```bash
 ./scripts/build-release.sh
-# Produces darwin/arm64 tar.gz, windows/amd64 zip, and SHA256SUMS.txt under dist/v0.1.0/
+# Produces darwin/arm64 tar.gz, windows/amd64 zip, and SHA256SUMS.txt under dist/v0.2.0/
 ```
 
 ## Local Configuration & Security
 
 `sift-cli` connects **exclusively to `127.0.0.1`**, refuses HTTP redirects, and bypasses proxy environment variables for loopback traffic. Passing tokens via CLI flags (`--token`) is explicitly rejected to avoid leaking secrets in process lists.
 
-1. Start Sift desktop with local/remote HTTP access enabled, or launch `sift-engine` in headless mode:
+1. Start Sift desktop with local/remote HTTP access enabled in **Settings → Network & Remote** (you can click **Copy CLI Config** directly), or launch `sift-engine` in headless mode:
    ```bash
    sift-engine --headless --http 127.0.0.1:8787 --token "<your-local-token>"
    ```
 2. Create a restricted-permission config file (recommended):
    - **macOS**: `~/Library/Application Support/sift-cli/config.json` (fallback: `~/.config/sift-cli/config.json`)
+   - **Linux**: `~/.config/sift-cli/config.json`
    - **Windows**: `%APPDATA%\sift-cli\config.json`
    ```json
    {
@@ -167,7 +168,7 @@ SIFT_ENGINE_BIN=/path/to/sift-engine go test -tags=integration -v -count=1 ./int
 ## Scope & Limits (v1)
 
 - Single video webpages only. Cloud drive shares, direct HTTP files, magnets/BT, Telegram channels, playlists/collections, and photo galleries should be handled in the Sift desktop app.
-- `inspect` performs local URL classification only in v1 (does not probe remote webpages or quality lists).
+- `inspect` performs local URL classification by default (zero webpage fetches); pass `--probe` for an opt-in read-only metadata/quality preview on a single video webpage (requires engine `readOnlyParse` capability).
 - Intended only for media resources the user is authorized to access and process.
 
 ## License

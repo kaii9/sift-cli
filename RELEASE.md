@@ -2,11 +2,11 @@ READY
 
 # Sift CLI v0.2.0 Release & Acceptance Report
 
-- **Date**: 2026-12-17
+- **Date**: 2026-12-18
 - **Repository**: `kaii9/sift-cli` (private; visibility MUST remain private until `kaii9` explicitly approves public release)
 - **CLI Version**: `0.2.0` (`schemaVersion: 1`, pure Go `1.25.4`, zero external dependencies, `CGO_ENABLED=0`)
-- **Tested Sift Engine Build**: Local `2.7.0` development build (`link-downloader/pan/bin/sift-engine`, built `2026-12-17`) with full P1 engine capabilities (`capabilities` RPC, `DownloadRequest.clientRequestId` idempotency, read-only & isolated `parse`, `QualityOption.resolutionKnown`, and `MediaTask.subtitleStatus`/`warnings`).
-  - **Upstream Engine Provenance Note**: Public `kaii9/sift@main` (`2e6505ec`) does not yet include the local `2.7.0` HTTP RPC/SSE and P1 capability changes. No code from `link-downloader` was copied into `sift-cli`.
+- **Tested Sift Engine Build**: `kaii9/sift` `2.7.0` (`dff5ce4` + companion loopback optimizations; local binary `link-downloader/pan/bin/sift-engine`) with full P1 engine capabilities (`capabilities` RPC, `DownloadRequest.clientRequestId` idempotency, read-only & isolated `parse`, `QualityOption.resolutionKnown`, and `MediaTask.subtitleStatus`/`warnings`).
+  - **Upstream Engine Provenance Note**: Public `kaii9/sift@main` (`dff5ce4`) now includes the HTTP RPC/SSE, subtitle alignment/indexing, and P1 capability endpoints. No code from `link-downloader` was copied into `sift-cli`.
 - **Paired Skill**: `kaii9/sift-skill` (`skills/sift/SKILL.md`, contract v1)
 
 ## Completed Milestones
@@ -48,16 +48,15 @@ go test -tags=integration -v -count=1 ./integration/...
 
 ### 3. Release Packaging & Platform Verification Matrix
 
-Built via `./scripts/build-release.sh` (from commit `13d6f8b` prior to docs/CI commit; re-run on tag for final GitHub Release):
+Built via `./scripts/build-release.sh` (verified on v0.2.0; re-run on tag for final GitHub Release):
 
 | Target | Artifact | Build Status | Runtime Verification Status |
 | --- | --- | --- | --- |
-| macOS Apple Silicon (`darwin/arm64`) | `sift-cli_0.1.0_darwin_arm64.tar.gz` (`Mach-O 64-bit arm64`) | Verified locally | **Runtime-verified** (clean unpack + `--version` + full X01 & S02 suites against real `sift-engine` 2.7.0) |
-| Windows x64 (`windows/amd64`) | `sift-cli_0.1.0_windows_amd64.zip` (`PE32+ x86-64`) | Cross-compiled locally on macOS arm64; `windows-latest` unit/smoke CI configured | **NOT natively runtime-verified against Windows Sift Engine** (cross-compile only; requires physical/VM Windows Sift Engine check before claiming native Windows E2E verification) |
+| macOS Apple Silicon (`darwin/arm64`) | `sift-cli_0.2.0_darwin_arm64.tar.gz` (`Mach-O 64-bit arm64`) | Verified locally + `macos-latest` CI green | **Runtime-verified** (clean unpack + `--version` + full X01 & S02 suites against real `sift-engine` 2.7.0) |
+| Windows x64 (`windows/amd64`) | `sift-cli_0.2.0_windows_amd64.zip` (`PE32+ x86-64`) | Cross-compiled locally on macOS arm64 + `windows-latest` unit/smoke CI green | **NOT natively runtime-verified against Windows Sift Engine** (cross-compile + unit CI only; requires physical/VM Windows Sift Engine check before claiming native Windows E2E verification) |
 
 ## Remaining Limitations & Pre-Public Checklist for `kaii9`
 
-1. **Publish matching `kaii9/sift` 2.7.0+ engine changes**: External users cannot run `sift-cli` against `kaii9/sift@2e6505ec` until the local HTTP RPC/SSE, native/yt-dlp section clipping, subtitle alignment, and subtitle search commits are pushed and released in `kaii9/sift`.
-2. **Windows native runtime check**: Verify `sift-cli.exe` on a Windows x64 host running Sift desktop / `sift-engine.exe` (NTFS config ACL guidance, path handling, and `windows-latest` GitHub Actions run).
-3. **Engine capability endpoint (future C04 / engine enhancement)**: `sift-engine`'s `ping` currently returns only `"2.7.0"` (shared with builds lacking HTTP API/subtitle indexing), and `search` infers subtitle support via `historyFacets.byContentType` (reporting `"unknown"` on an empty library). Adding a structured `capabilities` RPC and idempotency `clientRequestId` in a future `kaii9/sift` release is recommended for C04.
-4. **License & Visibility Decision**: Review `LICENSE` (MIT vs GPLv3), audit git history, and manually decide when to change repository visibility from **private** to **public**.
+1. **Tagged `kaii9/sift` binary release**: `kaii9/sift@main` (`dff5ce4`) already contains the HTTP RPC/SSE, subtitle alignment/indexing, and P1 capability endpoints; publishing a tagged `kaii9/sift` release (e.g., `v2.7.0`) will let end users install a matching desktop/headless engine without building from source.
+2. **Windows native runtime check**: Verify `sift-cli.exe` on a Windows x64 host running Sift desktop / `sift-engine.exe` (NTFS config ACL guidance, path handling, and end-to-end download flow).
+3. **License & Visibility Decision**: Review `LICENSE` (MIT vs GPLv3), audit git history, and manually decide when to change repository visibility from **private** to **public**.

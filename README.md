@@ -27,7 +27,7 @@ Sift Engine (kaii9/sift)            ← 复用既有引擎：解析、下载、�
 | Go 构建环境 | `Go 1.25+` | 纯标准库，零外部依赖，`CGO_ENABLED=0` |
 | 支持平台 | macOS Apple Silicon (`darwin/arm64`)、Windows x64 (`windows/amd64`) | 详见 [RELEASE.md](./RELEASE.md) 中的实机验收与交叉编译标注 |
 
-> **兼容性说明**：当前公开的 `kaii9/sift@main`（`2e6505ec`）尚未合入本机 HTTP RPC/SSE 与字幕检索代码。本版本基于本地 `2.7.0` 引擎构建完成真实联调验收；使用前请确认本机 Sift 桌面端或 `sift-engine` 包含本机远程/HTTP 访问能力。
+> **兼容性说明**：`kaii9/sift@main`（`dff5ce4` 及后续版本）已合入本机 HTTP RPC/SSE、片段字幕对齐、字幕全文索引与 P1 能力接口（`capabilities` / `clientRequestId` / 只读隔离 `parse`）。使用前请确认本机 Sift 桌面端或无头 `sift-engine` 已开启本机/远程 HTTP 访问。
 
 ## 安装
 
@@ -47,7 +47,7 @@ go build -trimpath -o sift-cli ./cmd/sift-cli
 
 ```bash
 ./scripts/build-release.sh
-# 生成 dist/v0.1.0/ 下的 darwin/arm64 tar.gz、windows/amd64 zip 与 SHA256SUMS.txt
+# 生成 dist/v0.2.0/ 下的 darwin/arm64 tar.gz、windows/amd64 zip 与 SHA256SUMS.txt
 ```
 
 解压后将 `sift-cli`（或 `sift-cli.exe`）放入 `PATH`。
@@ -56,12 +56,13 @@ go build -trimpath -o sift-cli ./cmd/sift-cli
 
 `sift-cli` **仅连接 `127.0.0.1`**，禁止 HTTP 重定向，且绕过环境变量代理。令牌**禁止**通过命令行参数（`--token`）传入，避免泄露到进程列表。
 
-1. 启动 Sift 桌面端并在设置中开启本机/远程 HTTP 访问，或以无界面模式启动引擎：
+1. 启动 Sift 桌面端并在「设置 → 网络与手机访问」开启远程/本机访问（可直接点击「复制 CLI 配置」生成 JSON），或以无界面模式启动引擎：
    ```bash
    sift-engine --headless --http 127.0.0.1:8787 --token "<your-local-token>"
    ```
 2. 创建受限权限配置文件（推荐）：
    - **macOS**：`~/Library/Application Support/sift-cli/config.json`（也支持 `~/.config/sift-cli/config.json`）
+   - **Linux**：`~/.config/sift-cli/config.json`
    - **Windows**：`%APPDATA%\sift-cli\config.json`
    ```json
    {
@@ -197,7 +198,7 @@ SIFT_ENGINE_BIN=/path/to/sift-engine go test -tags=integration -v -count=1 ./int
 ## 首版范围限制
 
 - 仅支持单个视频网页下载；网盘选文件、磁力/BT、Telegram、整频道/播放列表、图文与普通直链队列请使用 Sift 桌面端。
-- `inspect` 在 v1 仅做分类，不抓取网页或探测清晰度列表。
+- `inspect` 默认仅做本地分类（不访问网页）；显式传入 `--probe` 时可对单个视频网页执行只读元数据/画质预览（不写历史、不入队、需引擎支持 `readOnlyParse`）。
 - 仅支持用户有权获取和处理的媒体资源。
 
 ## License
