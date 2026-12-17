@@ -54,6 +54,7 @@ Optional `error.details` object may carry structured machine-readable context (s
 | `AUTH_FAILED` | 3 | false/true | Engine rejected token (`401`) or rate-limited (`429`) |
 | `FORBIDDEN` | 3 | false | Engine forbade the request (`403`) |
 | `ENGINE_TIMEOUT` | 3 | true | Non-mutating RPC timed out |
+| `PROBE_UNSUPPORTED` | 4 | false | `--probe` requested on an engine build that does not advertise `readOnlyParse: true` |
 | `UNSUPPORTED_SOURCE` | 4 | false | Not a v1 single-video webpage (cloud drive, direct file, magnet, Telegram, playlist, gallery, or multiple URLs) |
 | `DIRECT_FILE_FALLBACK` | 4 | false | Engine emitted `directFileDetected`; check desktop queue before retrying |
 | `PARSE_FAILED` | 4 | varies | Engine emitted `parseError` |
@@ -78,8 +79,8 @@ Optional `error.details` object may carry structured machine-readable context (s
 
 | Command | Engine RPC(s) | Side Effects |
 | --- | --- | --- |
-| `sift-cli doctor --json` | `ping` | Read-only |
-| `sift-cli inspect --json <URL>` | `detectLinks` | Read-only (no webpage fetch, no queue write) |
-| `sift-cli download --json [flags] <URL>` | `detectLinks` → SSE `/api/events` → `parse` → `download` | Submits at most 1 media task; never auto-retries after submission |
-| `sift-cli tasks --json [TASK_ID]` | `taskList` | Read-only |
-| `sift-cli search --json [flags] <TEXT>` | `historyList` (+ `historyFacets` on zero subtitle matches) | Read-only |
+| `sift-cli doctor --json` | `ping` (+ optional `capabilities`) | Read-only |
+| `sift-cli inspect --json [--probe] <URL>` | `detectLinks` (+ optional read-only SSE `parse` when `--probe` is set) | Read-only (no history write, no queue write) |
+| `sift-cli download --json [flags] <URL>` | `detectLinks` → SSE `/api/events` → `parse` (`isolateEvents: true`) → `download` (optional `clientRequestId`) | Submits at most 1 media task; never auto-retries after submission |
+| `sift-cli tasks --json [TASK_ID]` | `taskList` | Read-only (includes `subtitleStatus`, `clientRequestId`, `engineWarnings` when available) |
+| `sift-cli search --json [flags] <TEXT>` | `historyList` (+ `capabilities` / `historyFacets` on zero subtitle matches) | Read-only |

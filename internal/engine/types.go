@@ -19,19 +19,35 @@ type DetectedLinks struct {
 	TotalCount int      `json:"totalCount"`
 }
 
+// EngineCapabilities mirrors the optional `capabilities` RPC introduced in updated 2.7.0+ builds.
+type EngineCapabilities struct {
+	EngineVersion        string `json:"engineVersion,omitempty"`
+	AppVersion           string `json:"appVersion,omitempty"`
+	HTTPRPC              bool   `json:"httpRpc"`
+	SSE                  bool   `json:"sse"`
+	SubtitleSearch       bool   `json:"subtitleSearch"`
+	SectionSubtitleAlign bool   `json:"sectionSubtitleAlign"`
+	NativeSectionClip    bool   `json:"nativeSectionClip"`
+	ClientRequestID      bool   `json:"clientRequestId"`
+	ReadOnlyParse        bool   `json:"readOnlyParse"`
+	IsolateParseEvents   bool   `json:"isolateParseEvents"`
+	SubtitleStatus       bool   `json:"subtitleStatus"`
+}
+
 // QualityOption mirrors sift.QualityOption returned inside parseResult.
 type QualityOption struct {
-	Index         int    `json:"index"`
-	Label         string `json:"label"`
-	Tag           string `json:"tag"`
-	Format        string `json:"format"`
-	Kind          string `json:"kind"` // video | audio | gallery
-	Res           int    `json:"res"`
-	Size          int64  `json:"size"`
-	SizeText      string `json:"sizeText"`
-	Convert       string `json:"convert"`
-	AudioCodec    string `json:"audioCodec,omitempty"`
-	AudioLanguage string `json:"audioLanguage,omitempty"`
+	Index           int    `json:"index"`
+	Label           string `json:"label"`
+	Tag             string `json:"tag"`
+	Format          string `json:"format"`
+	Kind            string `json:"kind"` // video | audio | gallery
+	Res             int    `json:"res"`
+	ResolutionKnown *bool  `json:"resolutionKnown,omitempty"`
+	Size            int64  `json:"size"`
+	SizeText        string `json:"sizeText"`
+	Convert         string `json:"convert"`
+	AudioCodec      string `json:"audioCodec,omitempty"`
+	AudioLanguage   string `json:"audioLanguage,omitempty"`
 }
 
 // ParsedVideo mirrors sift.ParsedVideo returned inside SSE parseResult.
@@ -56,39 +72,42 @@ type ParsedVideo struct {
 
 // MediaTask mirrors sift.MediaTask returned by taskList and download RPCs.
 type MediaTask struct {
-	ID          string    `json:"id"`
-	NumericID   int64     `json:"numericId"`
-	Engine      string    `json:"engine"`
-	Title       string    `json:"title"`
-	Platform    string    `json:"platform"`
-	Uploader    string    `json:"uploader"`
-	URL         string    `json:"url"`
-	Quality     string    `json:"quality"`
-	OptionLabel string    `json:"optionLabel"`
-	Kind        string    `json:"kind"`
-	Status      string    `json:"status"`
-	StatusText  string    `json:"statusText"`
-	Stage       string    `json:"stage"`
-	Progress    float64   `json:"progress"`
-	Speed       float64   `json:"speed"`
-	ETA         *float64  `json:"eta"`
-	Downloaded  int64     `json:"downloaded"`
-	Total       int64     `json:"total"`
-	Filepath    string    `json:"filepath"`
-	OutDir      string    `json:"outDir"`
-	PackageDir  string    `json:"packageDir,omitempty"`
-	HistoryID   int64     `json:"historyId,omitempty"`
-	FileExists  bool      `json:"fileExists"`
-	Error       string    `json:"error"`
-	NeedsLogin  bool      `json:"needsLogin"`
-	SaveCover   bool      `json:"saveCover"`
-	SaveSubs    bool      `json:"saveSubs"`
-	SaveDanmaku bool      `json:"saveDanmaku"`
-	Section     []float64 `json:"section"`
-	Extras      []string  `json:"extras"`
-	OwnedFiles  []string  `json:"ownedFiles,omitempty"`
-	Rev         int64     `json:"rev"`
-	BurnedPath  string    `json:"burnedPath"`
+	ID              string    `json:"id"`
+	NumericID       int64     `json:"numericId"`
+	Engine          string    `json:"engine"`
+	Title           string    `json:"title"`
+	Platform        string    `json:"platform"`
+	Uploader        string    `json:"uploader"`
+	URL             string    `json:"url"`
+	Quality         string    `json:"quality"`
+	OptionLabel     string    `json:"optionLabel"`
+	Kind            string    `json:"kind"`
+	Status          string    `json:"status"`
+	StatusText      string    `json:"statusText"`
+	Stage           string    `json:"stage"`
+	Progress        float64   `json:"progress"`
+	Speed           float64   `json:"speed"`
+	ETA             *float64  `json:"eta"`
+	Downloaded      int64     `json:"downloaded"`
+	Total           int64     `json:"total"`
+	Filepath        string    `json:"filepath"`
+	OutDir          string    `json:"outDir"`
+	PackageDir      string    `json:"packageDir,omitempty"`
+	HistoryID       int64     `json:"historyId,omitempty"`
+	FileExists      bool      `json:"fileExists"`
+	Error           string    `json:"error"`
+	NeedsLogin      bool      `json:"needsLogin"`
+	SaveCover       bool      `json:"saveCover"`
+	SaveSubs        bool      `json:"saveSubs"`
+	SaveDanmaku     bool      `json:"saveDanmaku"`
+	Section         []float64 `json:"section"`
+	Extras          []string  `json:"extras"`
+	OwnedFiles      []string  `json:"ownedFiles,omitempty"`
+	Rev             int64     `json:"rev"`
+	BurnedPath      string    `json:"burnedPath"`
+	ClientRequestID string    `json:"clientRequestId,omitempty"`
+	SubtitleStatus  string    `json:"subtitleStatus,omitempty"`
+	Warnings        []string  `json:"warnings,omitempty"`
 }
 
 // SubtitleMatch mirrors sift.SubtitleMatch returned inside HistoryRow.
@@ -152,6 +171,22 @@ type HistoryQuery struct {
 	Kind        string `json:"kind,omitempty"`
 	Source      string `json:"source,omitempty"`
 	ContentType string `json:"contentType,omitempty"`
+}
+
+// Capabilities queries the optional `capabilities` RPC. When connected to an older engine build
+// that does not implement `capabilities`, returns (zero, false, nil) so callers can fall back gracefully.
+func (c *Client) Capabilities(ctx context.Context) (EngineCapabilities, bool, *output.CLIError) {
+	var res EngineCapabilities
+	if err := c.CallRPC(ctx, "capabilities", map[string]any{}, &res); err != nil {
+		if err.Code == "ENGINE_ERROR" {
+			return EngineCapabilities{}, false, nil
+		}
+		return EngineCapabilities{}, false, err
+	}
+	if res.EngineVersion == "" && !res.HTTPRPC && !res.SSE {
+		return EngineCapabilities{}, false, nil
+	}
+	return res, true, nil
 }
 
 // DetectLinks classifies URLs in text purely locally via engine's detectLinks RPC (no webpage fetch).

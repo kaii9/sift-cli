@@ -73,6 +73,7 @@ func findEngineBinary(t *testing.T) string {
 		}
 	}
 	candidates := []string{
+		filepath.Join("..", "..", "link-downloader", "pan", "bin", "sift-engine"),
 		filepath.Join("..", "..", "link-downloader", "dist", "Sift.app", "Contents", "Resources", "sift-engine"),
 		"/Applications/Sift.app/Contents/Resources/sift-engine",
 	}
@@ -500,6 +501,13 @@ func TestX01RealEngineEndToEndAcceptance(t *testing.T) {
 				Connected     bool   `json:"connected"`
 				Authenticated bool   `json:"authenticated"`
 				TokenSource   string `json:"tokenSource"`
+				Capabilities  *struct {
+					SubtitleSearch     bool `json:"subtitleSearch"`
+					ClientRequestID    bool `json:"clientRequestId"`
+					ReadOnlyParse      bool `json:"readOnlyParse"`
+					IsolateParseEvents bool `json:"isolateParseEvents"`
+					SubtitleStatus     bool `json:"subtitleStatus"`
+				} `json:"capabilities"`
 			} `json:"data"`
 		}
 		if err := json.Unmarshal([]byte(res.Stdout), &env); err != nil {
@@ -508,7 +516,16 @@ func TestX01RealEngineEndToEndAcceptance(t *testing.T) {
 		if env.SchemaVersion != 1 || !env.Ok || !env.Data.Connected || !env.Data.Authenticated || env.Data.TokenSource != "config_file" {
 			t.Fatalf("unexpected doctor response: %+v", env)
 		}
-		t.Logf("doctor OK: engineVersion=%s", env.Data.EngineVersion)
+		if env.Data.Capabilities == nil || !env.Data.Capabilities.SubtitleSearch || !env.Data.Capabilities.ClientRequestID || !env.Data.Capabilities.ReadOnlyParse {
+			t.Fatalf("expected full engine capabilities in doctor response: %s", res.Stdout)
+		}
+		t.Logf("doctor OK: engineVersion=%s capabilities=full", env.Data.EngineVersion)
+
+		// Empty-library search must now report subtitleSearch="supported" via capabilities RPC!
+		emptySearch := runCLI(t, cliBin, nil, "search", "--json", "--config", cfgPath, "--", "NothingYet")
+		if emptySearch.ExitCode != 0 || !strings.Contains(emptySearch.Stdout, `"subtitleSearch":"supported"`) {
+			t.Fatalf("expected empty-library search to report subtitleSearch=supported, got rc=%d out=%s", emptySearch.ExitCode, emptySearch.Stdout)
+		}
 
 		// Missing token -> TOKEN_MISSING (exit 3)
 		noTok := runCLI(t, cliBin, map[string]string{"SIFT_PORT": strconv.Itoa(port)}, "doctor", "--json")
@@ -587,8 +604,34 @@ func TestX01RealEngineEndToEndAcceptance(t *testing.T) {
 		if after != before {
 			t.Fatalf("inspect must NEVER enqueue tasks: before=%d after=%d", before, after)
 		}
-		t.Logf("inspect OK: webpage=%s (accepted=%v), mp4=%s (accepted=%v), tasks=%d",
-			webEnv.Data.SourceType, webEnv.Data.AcceptedInV1, dirEnv.Data.SourceType, dirEnv.Data.AcceptedInV1, after)
+
+		// Read-only --probe on multi-resolution HLS webpage must expose 360p/720p without queuing or writing parses history!
+		rProbe := runCLI(t, cliBin, nil, "inspect", "--probe", "--json", "--config", cfgPath, "--", fx.server.URL+"/multires.html")
+		if rProbe.ExitCode != 0 {
+			t.Fatalf("inspect --probe failed rc=%d out=%s err=%s", rProbe.ExitCode, rProbe.Stdout, rProbe.Stderr)
+		}
+		var probeEnv struct {
+			Ok   bool `json:"ok"`
+			Data struct {
+				ClassificationOnly bool `json:"classificationOnly"`
+				Probe              *struct {
+					Title   string `json:"title"`
+					Options []struct {
+						Resolution      int  `json:"resolution"`
+						ResolutionKnown bool `json:"resolutionKnown"`
+					} `json:"options"`
+				} `json:"probe"`
+			} `json:"data"`
+		}
+		_ = json.Unmarshal([]byte(rProbe.Stdout), &probeEnv)
+		if !probeEnv.Ok || probeEnv.Data.ClassificationOnly || probeEnv.Data.Probe == nil || len(probeEnv.Data.Probe.Options) < 2 {
+			t.Fatalf("unexpected inspect --probe output: %s", rProbe.Stdout)
+		}
+		if taskCount(t, cliBin, cfgPath) != before {
+			t.Fatalf("inspect --probe must NEVER enqueue tasks")
+		}
+		t.Logf("inspect OK: webpage=%s (accepted=%v), mp4=%s (accepted=%v), probeOptions=%d, tasks=%d",
+			webEnv.Data.SourceType, webEnv.Data.AcceptedInV1, dirEnv.Data.SourceType, dirEnv.Data.AcceptedInV1, len(probeEnv.Data.Probe.Options), after)
 	})
 
 	// =========================================================================
@@ -1016,6 +1059,32 @@ func TestX01RealEngineEndToEndAcceptance(t *testing.T) {
 		if after != before+1 {
 			t.Fatalf("expected exactly 1 task created on real engine after disconnect, before=%d after=%d", before, after)
 		}
-		t.Logf("post-submit disconnect verified: SUBMISSION_UNKNOWN (exit 5), forwarded=%d, tasks %d->%d", gotForwards, before, after)
+
+		// Verify --request-id engine-side idempotency: retrying with the same --request-id returns the exact same taskId with 0 duplicates!
+		idemDir := filepath.Join(outRoot, "idempotent")
+		reqID := "e2e-idem-key-2026"
+		r1 := runCLI(t, cliBin, nil, "download", "--json", "--config", cfgPath, "--request-id", reqID, "--output", idemDir, "--", fx.lessonURL)
+		if r1.ExitCode != 0 {
+			t.Fatalf("idempotent download #1 failed: rc=%d out=%s", r1.ExitCode, r1.Stdout)
+		}
+		r2 := runCLI(t, cliBin, nil, "download", "--json", "--config", cfgPath, "--request-id", reqID, "--output", idemDir, "--", fx.lessonURL)
+		if r2.ExitCode != 0 {
+			t.Fatalf("idempotent download #2 failed: rc=%d out=%s", r2.ExitCode, r2.Stdout)
+		}
+		var e1, e2 struct {
+			Data struct {
+				TaskID          string `json:"taskId"`
+				ClientRequestID string `json:"clientRequestId"`
+			} `json:"data"`
+		}
+		_ = json.Unmarshal([]byte(r1.Stdout), &e1)
+		_ = json.Unmarshal([]byte(r2.Stdout), &e2)
+		if e1.Data.TaskID == "" || e1.Data.TaskID != e2.Data.TaskID || e2.Data.ClientRequestID != reqID {
+			t.Fatalf("expected identical taskId for duplicate --request-id: #1=%+v #2=%+v", e1.Data, e2.Data)
+		}
+		if taskCount(t, cliBin, cfgPath) != after+1 {
+			t.Fatalf("expected exactly 1 task added across two identical --request-id calls")
+		}
+		t.Logf("post-submit disconnect & --request-id idempotency verified: SUBMISSION_UNKNOWN (exit 5), forwarded=%d, idem taskId=%s", gotForwards, e1.Data.TaskID)
 	})
 }

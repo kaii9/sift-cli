@@ -36,6 +36,7 @@ type DownloadData struct {
 	Section           []float64          `json:"section,omitempty"`
 	Precise           bool               `json:"precise,omitempty"`
 	OutDir            string             `json:"outDir,omitempty"`
+	ClientRequestID   string             `json:"clientRequestId,omitempty"`
 }
 
 func (a *App) runDownload(ctx context.Context, rawArgs []string) int {
@@ -48,6 +49,7 @@ func (a *App) runDownload(ctx context.Context, rawArgs []string) int {
 		{Name: "precise", TakesVal: false},
 		{Name: "overwrite", TakesVal: false},
 		{Name: "parse-timeout", TakesVal: true},
+		{Name: "request-id", TakesVal: true},
 	}
 	parsed, perr := parseCommandArgs(rawArgs, specs)
 	if perr != nil {
@@ -178,6 +180,19 @@ func (a *App) runDownload(ctx context.Context, rawArgs []string) int {
 		parseTimeout = d
 	}
 
+	var clientReqID string
+	if parsed.SetFlags["request-id"] {
+		clientReqID = strings.TrimSpace(parsed.Values["request-id"])
+		if clientReqID == "" || len(clientReqID) > 128 {
+			return a.fail(parsed.Global.JSON, output.NewError(
+				"INVALID_ARGUMENT",
+				"invalid --request-id: must be 1 to 128 non-whitespace characters",
+				output.ExitInvalidArgs,
+				false,
+			))
+		}
+	}
+
 	cfg, cerr := a.loadConfig(parsed.Global)
 	if cerr != nil {
 		return a.fail(parsed.Global.JSON, cerr)
@@ -268,16 +283,17 @@ func (a *App) runDownload(ctx context.Context, rawArgs []string) int {
 	defer cancelSubmit()
 
 	dlReq := engine.DownloadRequest{
-		VideoID:     video.VideoID,
-		OptionIndex: chosen.Index,
-		OutDir:      absOutDir,
-		SaveCover:   &saveCover,
-		SaveSubs:    &saveSubs,
-		SaveDanmaku: &saveDanmaku,
-		Overwrite:   parsed.Bools["overwrite"],
-		Section:     section,
-		Precise:     precise,
-		CloudUpload: &cloudUpload,
+		VideoID:         video.VideoID,
+		OptionIndex:     chosen.Index,
+		OutDir:          absOutDir,
+		SaveCover:       &saveCover,
+		SaveSubs:        &saveSubs,
+		SaveDanmaku:     &saveDanmaku,
+		Overwrite:       parsed.Bools["overwrite"],
+		Section:         section,
+		Precise:         precise,
+		CloudUpload:     &cloudUpload,
+		ClientRequestID: clientReqID,
 	}
 
 	task, serr := client.SubmitDownload(submitCtx, dlReq)
@@ -308,6 +324,7 @@ func (a *App) runDownload(ctx context.Context, rawArgs []string) int {
 		Section:           section,
 		Precise:           precise,
 		OutDir:            firstNonEmpty(task.PackageDir, task.OutDir, absOutDir),
+		ClientRequestID:   firstNonEmpty(task.ClientRequestID, clientReqID),
 	}
 
 	if parsed.Global.JSON {
@@ -368,9 +385,16 @@ func parseFiniteFloat(raw, flagName string) (float64, *output.CLIError) {
 }
 
 // isKnownResolutionOption distinguishes explicit resolution buckets from sift-engine's
-// unprobed generic fallback (`bestvideo+bestaudio/best`, which carries a synthetic Res: 1080).
+// unprobed generic fallback (`bestvideo+bestaudio/best`). Honors the engine's explicit
+// resolutionKnown flag when present, with fallback heuristics for older 2.7.0 builds.
 func isKnownResolutionOption(opt engine.QualityOption) bool {
-	if opt.Kind != "video" || opt.Res <= 0 {
+	if opt.Kind != "video" {
+		return false
+	}
+	if opt.ResolutionKnown != nil {
+		return *opt.ResolutionKnown && opt.Res > 0
+	}
+	if opt.Res <= 0 {
 		return false
 	}
 	if strings.EqualFold(strings.TrimSpace(opt.Format), "bestvideo+bestaudio/best") {
@@ -464,6 +488,7 @@ Flags:
   --end <sec>              Clip end time in seconds (must pair with --start)
   --precise                Use precise keyframe cutting for sections (default: true)
   --overwrite              Overwrite existing output files if present
+  --request-id <id>        Optional idempotency key (1-128 chars) deduplicated by Sift Engine
   --parse-timeout <dur>    Max wait for parse SSE result (default: 90s)
   --port <int>             Override local loopback port (default: 8787)
   --config <path>          Path to config JSON file

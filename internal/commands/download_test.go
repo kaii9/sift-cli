@@ -54,6 +54,9 @@ func (b *sseMockBroker) RoundTrip(r *http.Request) (*http.Response, error) {
 		}
 		_ = json.Unmarshal(body, &req)
 		switch req.Method {
+		case "capabilities":
+			return jsonResp(http.StatusOK, `{"result":{"engineVersion":"2.7.0","httpRpc":true,"sse":true,"subtitleSearch":true,"clientRequestId":true,"readOnlyParse":true,"isolateParseEvents":true,"subtitleStatus":true}}`), nil
+
 		case "detectLinks":
 			var p struct {
 				Text string `json:"text"`
@@ -110,15 +113,16 @@ func (b *sseMockBroker) RoundTrip(r *http.Request) (*http.Response, error) {
 				return nil, failErr
 			}
 			task := engine.MediaTask{
-				ID:         "vid-42",
-				NumericID:  42,
-				Title:      b.videoToEmit.Title,
-				Platform:   b.videoToEmit.Platform,
-				URL:        b.videoToEmit.URL,
-				Status:     "queued",
-				PackageDir: filepath.Join(dlReq.OutDir, "[网页-视频] "+b.videoToEmit.Title),
-				Section:    dlReq.Section,
-				SaveSubs:   dlReq.SaveSubs != nil && *dlReq.SaveSubs,
+				ID:              "vid-42",
+				NumericID:       42,
+				Title:           b.videoToEmit.Title,
+				Platform:        b.videoToEmit.Platform,
+				URL:             b.videoToEmit.URL,
+				Status:          "queued",
+				PackageDir:      filepath.Join(dlReq.OutDir, "[网页-视频] "+b.videoToEmit.Title),
+				Section:         dlReq.Section,
+				SaveSubs:        dlReq.SaveSubs != nil && *dlReq.SaveSubs,
+				ClientRequestID: dlReq.ClientRequestID,
 			}
 			raw, _ := json.Marshal(map[string]any{"result": task})
 			return jsonResp(http.StatusOK, string(raw)), nil
@@ -395,5 +399,43 @@ func TestDownloadNoSubtitleWarningPreservesVideo(t *testing.T) {
 	_ = json.Unmarshal(out.Bytes(), &env)
 	if !env.Ok || len(env.Warnings) != 1 || env.Warnings[0].Code != "NO_SUBTITLES_DETECTED" {
 		t.Fatalf("expected NO_SUBTITLES_DETECTED warning, got %+v", env)
+	}
+}
+
+func TestDownloadRequestIDForwardingAndValidation(t *testing.T) {
+	broker := &sseMockBroker{videoToEmit: sampleParsedVideo()}
+	var out, errBuf bytes.Buffer
+	app := &App{
+		Stdout:    &out,
+		Stderr:    &errBuf,
+		LookupEnv: envLookup(map[string]string{"SIFT_TOKEN": "tok-dl", "SIFT_PORT": "18787"}),
+		Transport: broker,
+	}
+
+	code := app.Run(context.Background(), []string{
+		"download", "--json", "--request-id", "job-idem-007", "http://127.0.0.1:18080/lesson.html",
+	})
+	if code != output.ExitOK {
+		t.Fatalf("expected exit 0, got %d (%s)", code, out.String())
+	}
+	if broker.lastDLReq.ClientRequestID != "job-idem-007" {
+		t.Fatalf("expected clientRequestId forwarded, got %q", broker.lastDLReq.ClientRequestID)
+	}
+	var env struct {
+		Ok   bool         `json:"ok"`
+		Data DownloadData `json:"data"`
+	}
+	_ = json.Unmarshal(out.Bytes(), &env)
+	if env.Data.ClientRequestID != "job-idem-007" {
+		t.Fatalf("expected clientRequestId in DownloadData, got %+v", env.Data)
+	}
+
+	// Reject >128 char request-id with exit 2
+	out.Reset()
+	code = app.Run(context.Background(), []string{
+		"download", "--json", "--request-id", strings.Repeat("a", 129), "http://127.0.0.1:18080/lesson.html",
+	})
+	if code != output.ExitInvalidArgs {
+		t.Fatalf("expected exit 2 for oversized --request-id, got %d (%s)", code, out.String())
 	}
 }

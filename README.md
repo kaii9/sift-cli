@@ -22,7 +22,7 @@ Sift Engine (kaii9/sift)            ← 复用既有引擎：解析、下载、�
 
 | 组件 | 要求 | 说明 |
 | --- | --- | --- |
-| `sift-cli` | `0.1.0` | JSON 输出协议 `schemaVersion: 1` |
+| `sift-cli` | `0.2.0` | JSON 输出协议 `schemaVersion: 1`（向后兼容 0.1.0） |
 | `sift-engine` | `>= 2.7.0`（含本机 HTTP API） | 需包含 `POST /api/rpc`、`GET /api/events`、片段字幕时间轴对齐与字幕全文索引能力 |
 | Go 构建环境 | `Go 1.25+` | 纯标准库，零外部依赖，`CGO_ENABLED=0` |
 | 支持平台 | macOS Apple Silicon (`darwin/arm64`)、Windows x64 (`windows/amd64`) | 详见 [RELEASE.md](./RELEASE.md) 中的实机验收与交叉编译标注 |
@@ -98,14 +98,17 @@ go build -trimpath -o sift-cli ./cmd/sift-cli
 sift-cli doctor --json
 ```
 
-### 2. `sift-cli inspect <URL>`
-纯分类检测（调用 `detectLinks`），**不访问目标网页、不探测清晰度、不入队**（即使遇到 MP4 直链也不下载）。
+### 2. `sift-cli inspect [--probe] <URL>`
+默认纯分类检测（调用 `detectLinks`），**不访问目标网页、不探测清晰度、不入队**（即使遇到 MP4 直链也不下载）。
+
+加入可选 `--probe` 参数后（需引擎支持 `readOnlyParse` 能力），可对单个视频网页执行**只读元数据/画质预览**（返回标题、时长、是否有字幕及可选清晰度列表，不写解析历史、不入队、不干扰桌面端界面）。
 
 ```bash
 sift-cli inspect --json -- 'https://example.com/video'
+sift-cli inspect --probe --json -- 'https://example.com/video'
 ```
 
-返回 `sourceType`（`video_page` / `direct_file` / `cloud_drive` / `telegram` / `magnet` / `mixed` / `none`）与 `acceptedInV1`。
+返回 `sourceType`（`video_page` / `direct_file` / `cloud_drive` / `telegram` / `magnet` / `mixed` / `none`）与 `acceptedInV1`（开启 `--probe` 时额外返回 `probe`）。
 
 ### 3. `sift-cli download [flags] <URL>`
 先建立 SSE `/api/events` 连接并等待就绪，再调用 `parse` 按 `jobId` 匹配结果，最后提交单个视频网页下载任务并立即返回 `taskId`。默认关闭云上传（`cloudUpload: false`）与弹幕烧录（`saveDanmaku: false`）。
@@ -117,6 +120,7 @@ sift-cli inspect --json -- 'https://example.com/video'
 - `--start <sec>` 与 `--end <sec>`：精确时间片段截取（必须成对、有限数值且 `0 <= start < end`，已知总时长时不得越界，默认启用 `--precise` 精确关键帧剪裁）。
 - `--precise=false`：显式切换为快速关键帧剪裁。
 - `--overwrite`：允许覆盖已有同名文件。
+- `--request-id <id>`：可选请求幂等键（1–128 字符）。引擎支持 `clientRequestId` 时，相同请求键重复提交会直接返回已有 `taskId`，零重复目录与重复下载。
 - `--parse-timeout <dur>`：等待解析 SSE 事件的超时（默认 `90s`）。
 
 示例：

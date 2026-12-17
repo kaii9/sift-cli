@@ -184,4 +184,27 @@ func TestTasksSingleListWarningsFailedAndNotFound(t *testing.T) {
 	if !env6.Ok || env6.Data.Count != 4 || len(env6.Data.Tasks) != 4 {
 		t.Fatalf("unexpected task list: %+v", env6)
 	}
+
+	// 7. Tailored subtitleStatus warning (rate_limited) + clientRequestId surfaced
+	rateTask := engine.MediaTask{
+		ID:              "vid-77",
+		NumericID:       77,
+		Title:           "Rate Limited Subtitles",
+		Kind:            "video",
+		Status:          "done",
+		Progress:        1.0,
+		Filepath:        videoPath,
+		FileExists:      true,
+		SaveSubs:        true,
+		SubtitleStatus:  "rate_limited",
+		ClientRequestID: "req-rl-1",
+		Warnings:        []string{"字幕抓取触发平台限流 (429)"},
+	}
+	view7, warns7 := buildTaskView(rateTask)
+	if view7.SubtitleStatus != "rate_limited" || view7.ClientRequestID != "req-rl-1" || len(view7.EngineWarnings) != 1 {
+		t.Fatalf("unexpected rate-limited view: %+v", view7)
+	}
+	if len(warns7) != 1 || warns7[0].Code != "SUBTITLE_MISSING" || warns7[0].Message == "" {
+		t.Fatalf("expected tailored SUBTITLE_MISSING warning, got %+v", warns7)
+	}
 }

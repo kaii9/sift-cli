@@ -20,7 +20,7 @@ Sift Engine (kaii9/sift)            ← Existing engine: parsing, downloading, c
 
 | Component | Requirement | Notes |
 | --- | --- | --- |
-| `sift-cli` | `0.1.0` | JSON contract `schemaVersion: 1` |
+| `sift-cli` | `0.2.0` | JSON contract `schemaVersion: 1` (backward compatible with 0.1.0) |
 | `sift-engine` | `>= 2.7.0` (with local HTTP API) | Requires `POST /api/rpc`, `GET /api/events`, section subtitle alignment, and subtitle cue indexing |
 | Go Toolchain | `Go 1.25+` | Pure Go standard library, zero external modules, `CGO_ENABLED=0` |
 | Platforms | macOS Apple Silicon (`darwin/arm64`), Windows x64 (`windows/amd64`) | See [RELEASE.md](./RELEASE.md) for runtime-verified vs cross-compiled status |
@@ -93,10 +93,13 @@ Read-only health, auth, and protocol check via `ping`.
 sift-cli doctor --json
 ```
 
-### `sift-cli inspect <URL>`
-Pure classification via `detectLinks`. Does **not** fetch target webpages, probe formats, or enqueue downloads (even for direct MP4 URLs).
+### `sift-cli inspect [--probe] <URL>`
+Default mode performs pure classification via `detectLinks` (does **not** fetch target webpages, probe formats, or enqueue downloads).
+
+Passing `--probe` (requires engine `readOnlyParse` capability) performs a **read-only metadata & quality preview** for a single video webpage (title, duration, subtitle availability, and quality options—writes no parse history, queues no downloads, and isolates events from the desktop UI).
 ```bash
 sift-cli inspect --json -- 'https://example.com/video'
+sift-cli inspect --probe --json -- 'https://example.com/video'
 ```
 
 ### `sift-cli download [flags] <URL>`
@@ -109,6 +112,7 @@ Flags:
 - `--start <sec>` and `--end <sec>`: Paired finite timestamps (`0 <= start < end`, bounded by known duration). Uses `--precise` keyframe cutting by default.
 - `--precise=false`: Opt into fast keyframe cutting.
 - `--overwrite`: Allow overwriting existing output files.
+- `--request-id <id>`: Optional idempotency key (1–128 chars). When the engine supports `clientRequestId`, replaying the same key returns the existing `taskId` with zero duplicate tasks or directories.
 - `--parse-timeout <dur>`: Max wait for SSE parse result (default `90s`).
 
 ```bash

@@ -107,7 +107,7 @@ func TestSearchSubtitleMatchesAndMissingFileHandling(t *testing.T) {
 }
 
 func TestSearchDistinguishesZeroHitsVsUnsupportedEngine(t *testing.T) {
-	runCase := func(facetsResp string) (SearchData, []output.Warning) {
+	runCase := func(capsResp, facetsResp string) (SearchData, []output.Warning) {
 		var out, errBuf bytes.Buffer
 		app := &App{
 			Stdout:    &out,
@@ -122,6 +122,8 @@ func TestSearchDistinguishesZeroHitsVsUnsupportedEngine(t *testing.T) {
 				switch req.Method {
 				case "historyList":
 					return jsonResp(http.StatusOK, `{"result":[]}`), nil
+				case "capabilities":
+					return jsonResp(http.StatusOK, capsResp), nil
 				case "historyFacets":
 					return jsonResp(http.StatusOK, facetsResp), nil
 				default:
@@ -142,21 +144,29 @@ func TestSearchDistinguishesZeroHitsVsUnsupportedEngine(t *testing.T) {
 		return env.Data, env.Warnings
 	}
 
-	// 1. Capable engine (has byContentType) -> genuine zero hit
-	d1, w1 := runCase(`{"result":{"total":2,"byCategory":{"all":2,"video":2},"byContentType":{"video":2}}}`)
+	unknownMethod := `{"error":"未知的方法：capabilities"}`
+
+	// 1. Capable engine via fallback (no capabilities RPC, has byContentType) -> genuine zero hit
+	d1, w1 := runCase(unknownMethod, `{"result":{"total":2,"byCategory":{"all":2,"video":2},"byContentType":{"video":2}}}`)
 	if d1.SubtitleSearch != "supported" || d1.Count != 0 || len(w1) != 0 {
 		t.Fatalf("expected supported zero hit, got data=%+v warnings=%+v", d1, w1)
 	}
 
-	// 2. Older engine (total > 0, no byContentType) -> unsupported + warning
-	d2, w2 := runCase(`{"result":{"total":2,"byCategory":{"all":2,"video":2}}}`)
+	// 2. Older engine (no capabilities RPC, total > 0, no byContentType) -> unsupported + warning
+	d2, w2 := runCase(unknownMethod, `{"result":{"total":2,"byCategory":{"all":2,"video":2}}}`)
 	if d2.SubtitleSearch != "unsupported" || len(w2) != 1 || w2[0].Code != "SUBTITLE_SEARCH_UNSUPPORTED" {
 		t.Fatalf("expected unsupported warning, got data=%+v warnings=%+v", d2, w2)
 	}
 
-	// 3. Empty library -> unknown, no false unsupported warning
-	d3, w3 := runCase(`{"result":{"total":0,"byCategory":{"all":0}}}`)
+	// 3. Empty library on older engine without capabilities RPC -> unknown, no false unsupported warning
+	d3, w3 := runCase(unknownMethod, `{"result":{"total":0,"byCategory":{"all":0}}}`)
 	if d3.SubtitleSearch != "unknown" || len(w3) != 0 {
 		t.Fatalf("expected unknown on empty library, got data=%+v warnings=%+v", d3, w3)
+	}
+
+	// 4. New engine with explicit capabilities RPC -> supported even when library is empty!
+	d4, w4 := runCase(`{"result":{"engineVersion":"2.7.0","httpRpc":true,"sse":true,"subtitleSearch":true}}`, `{"result":{"total":0}}`)
+	if d4.SubtitleSearch != "supported" || len(w4) != 0 {
+		t.Fatalf("expected supported via capabilities RPC on empty library, got data=%+v warnings=%+v", d4, w4)
 	}
 }

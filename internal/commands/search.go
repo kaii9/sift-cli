@@ -206,9 +206,18 @@ func (a *App) runSearch(ctx context.Context, rawArgs []string) int {
 	return output.ExitOK
 }
 
-// detectSubtitleSearchCapability distinguishes between a genuine zero-hit on a subtitle-capable
-// engine and an older engine build lacking subtitle cue indexing (which also lacks byContentType facets).
+// detectSubtitleSearchCapability prefers the engine's explicit `capabilities` RPC when available,
+// falling back to `historyFacets.byContentType` on older 2.7.0 builds.
 func detectSubtitleSearchCapability(ctx context.Context, client *engine.Client) (string, []output.Warning) {
+	if caps, ok, err := client.Capabilities(ctx); err == nil && ok {
+		if caps.SubtitleSearch {
+			return "supported", nil
+		}
+		return "unsupported", []output.Warning{{
+			Code:    "SUBTITLE_SEARCH_UNSUPPORTED",
+			Message: "connected Sift Engine reports subtitle search is unsupported; results only reflect title/metadata matching",
+		}}
+	}
 	facets, err := client.HistoryFacets(ctx, false)
 	if err != nil {
 		return "unsupported", []output.Warning{{

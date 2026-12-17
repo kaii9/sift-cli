@@ -94,3 +94,63 @@ func TestInspectVideoPageVsDirectFileNeverEnqueues(t *testing.T) {
 		t.Fatalf("expected 3 detectLinks calls, got %v", methods)
 	}
 }
+
+func TestInspectProbeReadOnlyAndOlderEngineRejection(t *testing.T) {
+	// 1. Older engine without capabilities -> PROBE_UNSUPPORTED (exit 4)
+	var outOld, errOld bytes.Buffer
+	appOld := &App{
+		Stdout:    &outOld,
+		Stderr:    &errOld,
+		LookupEnv: envLookup(map[string]string{"SIFT_TOKEN": "tok-p", "SIFT_PORT": "18787"}),
+		Transport: testRoundTripper(func(r *http.Request) (*http.Response, error) {
+			var req struct {
+				Method string `json:"method"`
+			}
+			b, _ := io.ReadAll(r.Body)
+			_ = json.Unmarshal(b, &req)
+			switch req.Method {
+			case "detectLinks":
+				return jsonResp(http.StatusOK, `{"result":{"videoUrls":["http://127.0.0.1:18080/lesson.html"],"totalCount":1}}`), nil
+			case "capabilities":
+				return jsonResp(http.StatusOK, `{"error":"未知的方法：capabilities"}`), nil
+			default:
+				t.Fatalf("probe must NOT call %q when readOnlyParse is unsupported", req.Method)
+				return nil, nil
+			}
+		}),
+	}
+	code := appOld.Run(context.Background(), []string{"inspect", "--probe", "--json", "http://127.0.0.1:18080/lesson.html"})
+	if code != output.ExitUnsupportedOrParse {
+		t.Fatalf("expected exit 4 PROBE_UNSUPPORTED, got %d (%s)", code, outOld.String())
+	}
+	var envOld output.Envelope
+	_ = json.Unmarshal(outOld.Bytes(), &envOld)
+	if envOld.Error == nil || envOld.Error.Code != "PROBE_UNSUPPORTED" {
+		t.Fatalf("expected PROBE_UNSUPPORTED, got %+v", envOld)
+	}
+
+	// 2. New engine with readOnlyParse=true -> returns options & duration cleanly
+	broker := &sseMockBroker{videoToEmit: sampleParsedVideo()}
+	var outNew, errNew bytes.Buffer
+	appNew := &App{
+		Stdout:    &outNew,
+		Stderr:    &errNew,
+		LookupEnv: envLookup(map[string]string{"SIFT_TOKEN": "tok-p", "SIFT_PORT": "18787"}),
+		Transport: broker,
+	}
+	code = appNew.Run(context.Background(), []string{"inspect", "--probe", "--json", "http://127.0.0.1:18080/lesson.html"})
+	if code != output.ExitOK {
+		t.Fatalf("expected exit 0 for inspect --probe, got %d (%s)", code, outNew.String())
+	}
+	var envNew struct {
+		Ok   bool        `json:"ok"`
+		Data InspectData `json:"data"`
+	}
+	_ = json.Unmarshal(outNew.Bytes(), &envNew)
+	if !envNew.Ok || envNew.Data.ClassificationOnly || envNew.Data.Probe == nil || envNew.Data.Probe.Duration != 12.0 || len(envNew.Data.Probe.Options) != 4 {
+		t.Fatalf("unexpected probe response: %+v", envNew)
+	}
+	if broker.dlCalls != 0 {
+		t.Fatalf("inspect --probe must NEVER call download")
+	}
+}

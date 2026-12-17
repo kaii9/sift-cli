@@ -14,13 +14,14 @@ import (
 
 // DoctorData is the structured JSON payload for `sift-cli doctor --json`.
 type DoctorData struct {
-	ClientVersion   string `json:"clientVersion"`
-	ProtocolVersion int    `json:"protocolVersion"`
-	EngineVersion   string `json:"engineVersion"`
-	Endpoint        string `json:"endpoint"`
-	Connected       bool   `json:"connected"`
-	Authenticated   bool   `json:"authenticated"`
-	TokenSource     string `json:"tokenSource"`
+	ClientVersion   string                     `json:"clientVersion"`
+	ProtocolVersion int                        `json:"protocolVersion"`
+	EngineVersion   string                     `json:"engineVersion"`
+	Endpoint        string                     `json:"endpoint"`
+	Connected       bool                       `json:"connected"`
+	Authenticated   bool                       `json:"authenticated"`
+	TokenSource     string                     `json:"tokenSource"`
+	Capabilities    *engine.EngineCapabilities `json:"capabilities,omitempty"`
 }
 
 func (a *App) runDoctor(ctx context.Context, rawArgs []string) int {
@@ -52,6 +53,11 @@ func (a *App) runDoctor(ctx context.Context, rawArgs []string) int {
 		return a.fail(parsed.Global.JSON, rerr, cfg.Token)
 	}
 
+	var capsPtr *engine.EngineCapabilities
+	if caps, ok, cerr := client.Capabilities(ctx); cerr == nil && ok {
+		capsPtr = &caps
+	}
+
 	data := DoctorData{
 		ClientVersion:   version.ClientVersion,
 		ProtocolVersion: version.ProtocolVersion,
@@ -60,6 +66,7 @@ func (a *App) runDoctor(ctx context.Context, rawArgs []string) int {
 		Connected:       true,
 		Authenticated:   true,
 		TokenSource:     cfg.TokenSource,
+		Capabilities:    capsPtr,
 	}
 
 	if parsed.Global.JSON {

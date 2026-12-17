@@ -42,6 +42,9 @@ type TaskView struct {
 	PackageDir         string       `json:"packageDir,omitempty"`
 	Attachments        []FileStatus `json:"attachments"`
 	SubtitlesDelivered bool         `json:"subtitlesDelivered"`
+	SubtitleStatus     string       `json:"subtitleStatus,omitempty"`
+	ClientRequestID    string       `json:"clientRequestId,omitempty"`
+	EngineWarnings     []string     `json:"engineWarnings,omitempty"`
 	HistoryID          int64        `json:"historyId,omitempty"`
 	NeedsLogin         bool         `json:"needsLogin"`
 	Error              string       `json:"error,omitempty"`
@@ -225,9 +228,20 @@ func buildTaskView(t engine.MediaTask) (TaskView, []output.Warning) {
 			})
 		}
 		if t.SaveSubs && !subsDelivered {
+			subMsg := "subtitles were requested, but no subtitle file was delivered; primary video is preserved"
+			switch t.SubtitleStatus {
+			case "rate_limited":
+				subMsg = "subtitle fetch hit platform rate limit (HTTP 429); primary video is preserved"
+			case "needs_login":
+				subMsg = "subtitles require logging in via Sift desktop Account Center; primary video is preserved"
+			case "align_failed":
+				subMsg = "clip subtitle timeline alignment failed and unaligned subtitle was discarded; primary video is preserved"
+			case "empty_in_clip":
+				subMsg = "no subtitle cues overlapped the requested clip window; primary video is preserved"
+			}
 			warnings = append(warnings, output.Warning{
 				Code:    "SUBTITLE_MISSING",
-				Message: "subtitles were requested, but no subtitle file was delivered; primary video is preserved",
+				Message: subMsg,
 			})
 		}
 	}
@@ -253,6 +267,9 @@ func buildTaskView(t engine.MediaTask) (TaskView, []output.Warning) {
 		PackageDir:         t.PackageDir,
 		Attachments:        attachments,
 		SubtitlesDelivered: subsDelivered,
+		SubtitleStatus:     t.SubtitleStatus,
+		ClientRequestID:    t.ClientRequestID,
+		EngineWarnings:     t.Warnings,
 		HistoryID:          t.HistoryID,
 		NeedsLogin:         t.NeedsLogin,
 		Error:              t.Error,

@@ -213,34 +213,54 @@ func (c *Client) SubscribeSSE(parentCtx context.Context) (*SSESubscription, *out
 
 // DownloadRequest mirrors sift.DownloadRequest sent to the download RPC.
 type DownloadRequest struct {
-	VideoID     string    `json:"videoId"`
-	OptionIndex int       `json:"optionIndex"`
-	OutDir      string    `json:"outDir,omitempty"`
-	SaveCover   *bool     `json:"saveCover,omitempty"`
-	SaveSubs    *bool     `json:"saveSubs,omitempty"`
-	SaveDanmaku *bool     `json:"saveDanmaku,omitempty"`
-	Overwrite   bool      `json:"overwrite,omitempty"`
-	Section     []float64 `json:"section,omitempty"`
-	Precise     bool      `json:"precise,omitempty"`
-	CloudUpload *bool     `json:"cloudUpload,omitempty"`
+	VideoID         string    `json:"videoId"`
+	OptionIndex     int       `json:"optionIndex"`
+	OutDir          string    `json:"outDir,omitempty"`
+	SaveCover       *bool     `json:"saveCover,omitempty"`
+	SaveSubs        *bool     `json:"saveSubs,omitempty"`
+	SaveDanmaku     *bool     `json:"saveDanmaku,omitempty"`
+	Overwrite       bool      `json:"overwrite,omitempty"`
+	Section         []float64 `json:"section,omitempty"`
+	Precise         bool      `json:"precise,omitempty"`
+	CloudUpload     *bool     `json:"cloudUpload,omitempty"`
+	ClientRequestID string    `json:"clientRequestId,omitempty"`
 }
 
-// ParseSingleVideo subscribes to SSE first, calls parse, and waits strictly for the terminal event matching jobId.
+// ParseOptions configures SSE parse isolation and read-only preview behavior.
+type ParseOptions struct {
+	ReadOnly      bool
+	IsolateEvents bool
+}
+
+// ParseSingleVideo subscribes to SSE first, calls parse with isolated events, and waits strictly for jobId.
 func (c *Client) ParseSingleVideo(ctx context.Context, rawURL string) (ParsedVideo, *output.CLIError) {
+	return c.ParseSingleVideoWithOptions(ctx, rawURL, ParseOptions{IsolateEvents: true})
+}
+
+// ParseSingleVideoWithOptions subscribes to SSE first, invokes parse with ParseOptions, and waits for jobId.
+func (c *Client) ParseSingleVideoWithOptions(ctx context.Context, rawURL string, opts ParseOptions) (ParsedVideo, *output.CLIError) {
 	sub, serr := c.SubscribeSSE(ctx)
 	if serr != nil {
 		return ParsedVideo{}, serr
 	}
 	defer sub.Close()
 
+	params := map[string]any{
+		"urls":  []string{rawURL},
+		"probe": true,
+	}
+	if opts.ReadOnly {
+		params["readOnly"] = true
+	}
+	if opts.IsolateEvents || opts.ReadOnly {
+		params["isolateEvents"] = true
+	}
+
 	var parseResp struct {
 		JobID string   `json:"jobId"`
 		URLs  []string `json:"urls"`
 	}
-	if rerr := c.CallRPC(ctx, "parse", map[string]any{
-		"urls":  []string{rawURL},
-		"probe": true,
-	}, &parseResp); rerr != nil {
+	if rerr := c.CallRPC(ctx, "parse", params, &parseResp); rerr != nil {
 		return ParsedVideo{}, rerr
 	}
 	jobID := strings.TrimSpace(parseResp.JobID)
