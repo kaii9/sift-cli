@@ -3,7 +3,8 @@ READY
 # Sift CLI v0.3.0 Release & Acceptance Report
 
 - **Date**: 2026-12-18
-- **Repository**: `kaii9/sift-cli` (private; visibility MUST remain private until `kaii9` explicitly approves public release)
+- **Repository**: [`kaii9/sift-cli`](https://github.com/kaii9/sift-cli) (public, MIT License)
+- **Published Release**: [`v0.3.0`](https://github.com/kaii9/sift-cli/releases/tag/v0.3.0) (6 platform archives + `SHA256SUMS.txt`)
 - **CLI Version**: `0.3.0` (`schemaVersion: 1`, pure Go `1.25.4`, zero external dependencies, `CGO_ENABLED=0`)
 - **Minimum / Recommended Sift Engine**: `>= 2.7.0` / **`2.8.0`** ([`kaii9/sift@v2.8.0`](https://github.com/kaii9/sift/releases/tag/v2.8.0), commit `3c575d8`)
 - **Tested Sift Engine Build**: `kaii9/sift` **`2.8.0`** (`3c575d8`, freshly built `link-downloader/pan/bin/sift-engine`) with full P1 + v2.8.0 capabilities (`capabilities`, `clientRequestId`, read-only & isolated `parse`, `resolutionKnown`, `subtitleStatus`, 3-min sanitized parse cache, multi-conn native streams, concurrent subtitle/danmaku post-processing, Tailscale companion `127.0.0.1` loopback listener, and global `speed_limit_kbps`).
@@ -64,7 +65,6 @@ Built via `./scripts/build-release.sh` (re-built cleanly by `.github/workflows/r
 | Linux x64 (`linux/amd64`) | `sift-cli_0.3.0_linux_amd64.tar.gz` | Cross-compiled locally + `ubuntu-latest` unit/race/smoke CI | **Unit/smoke CI verified; NOT natively E2E-verified against Linux headless Sift Engine** |
 | Linux ARM64 (`linux/arm64`) | `sift-cli_0.3.0_linux_arm64.tar.gz` | Cross-compiled locally + CI cross-build | **Cross-compile only** (not natively run on Linux ARM64 hardware) |
 
-## Remaining Limitations & Pre-Public Checklist for `kaii9`
+## Known Limitations
 
 1. **Non-macOS-arm64 native E2E**: Windows x64 (`sift-cli.exe` against Sift desktop on Windows) and Linux headless (`sift-cli` against `Sift-2.8.0-linux-amd64-headless.tar.gz`) have CI unit/smoke coverage and cross-compiled archives, but have not been natively E2E-run on physical Windows/Linux hosts.
-2. **Release Tag & Visibility Decision**: `kaii9/sift` `v2.8.0` is already live. When ready to publish, review `LICENSE` (MIT vs GPLv3), decide when to switch `kaii9/sift-cli` and `kaii9/sift-skill` from **private** to **public**, and push tag `v0.3.0` to trigger `.github/workflows/release.yml`.
