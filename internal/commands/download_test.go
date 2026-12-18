@@ -439,3 +439,91 @@ func TestDownloadRequestIDForwardingAndValidation(t *testing.T) {
 		t.Fatalf("expected exit 2 for oversized --request-id, got %d (%s)", code, out.String())
 	}
 }
+
+func TestDownloadAudioOnlySelectionAndValidation(t *testing.T) {
+	vid := sampleParsedVideo()
+	vid.Options = []engine.QualityOption{
+		{Index: 0, Label: "1080P · H.264", Tag: "1080P", Format: "f-1080", Kind: "video", Res: 1080},
+		{Index: 1, Label: "仅音频 · AAC · 128 kbps", Tag: "仅音频", Kind: "audio", Format: "140", AudioCodec: "AAC"},
+		{Index: 2, Label: "仅音频 · MP3", Tag: "MP3", Kind: "audio", Format: "140", Convert: "mp3"},
+		{Index: 3, Label: "仅音频 · Opus · 160 kbps", Tag: "音频 Opus 2", Kind: "audio", Format: "251", AudioCodec: "Opus"},
+	}
+
+	newApp := func() (*App, *sseMockBroker, *bytes.Buffer) {
+		broker := &sseMockBroker{videoToEmit: vid}
+		var out, errBuf bytes.Buffer
+		return &App{
+			Stdout:    &out,
+			Stderr:    &errBuf,
+			LookupEnv: envLookup(map[string]string{"SIFT_TOKEN": "tok-dl", "SIFT_PORT": "18787"}),
+			Transport: broker,
+		}, broker, &out
+	}
+
+	// 1. Bare --audio selects best source audio (index 1, non-convert)
+	app, broker, out := newApp()
+	if code := app.Run(context.Background(), []string{"download", "--json", "--audio", "http://127.0.0.1:18080/lesson.html"}); code != output.ExitOK {
+		t.Fatalf("expected exit 0 for --audio, got %d (%s)", code, out.String())
+	}
+	if broker.lastDLReq.OptionIndex != 1 {
+		t.Fatalf("expected source audio optionIndex 1, got %d", broker.lastDLReq.OptionIndex)
+	}
+	var env1 struct {
+		Ok   bool         `json:"ok"`
+		Data DownloadData `json:"data"`
+	}
+	_ = json.Unmarshal(out.Bytes(), &env1)
+	if !env1.Ok || env1.Data.SelectedOption.Kind != "audio" || env1.Data.SelectedOption.AudioCodec != "AAC" {
+		t.Fatalf("unexpected audio SelectedOption: %+v", env1.Data.SelectedOption)
+	}
+
+	// 2. --audio-format mp3 implies --audio and selects MP3 convert option (index 2)
+	app, broker, out = newApp()
+	if code := app.Run(context.Background(), []string{"download", "--json", "--audio-format", "mp3", "http://127.0.0.1:18080/lesson.html"}); code != output.ExitOK {
+		t.Fatalf("expected exit 0 for --audio-format mp3, got %d (%s)", code, out.String())
+	}
+	if broker.lastDLReq.OptionIndex != 2 {
+		t.Fatalf("expected mp3 optionIndex 2, got %d", broker.lastDLReq.OptionIndex)
+	}
+
+	// 3. --audio-format opus selects Opus source option (index 3)
+	app, broker, out = newApp()
+	if code := app.Run(context.Background(), []string{"download", "--json", "--audio-format", "opus", "http://127.0.0.1:18080/lesson.html"}); code != output.ExitOK {
+		t.Fatalf("expected exit 0 for --audio-format opus, got %d (%s)", code, out.String())
+	}
+	if broker.lastDLReq.OptionIndex != 3 {
+		t.Fatalf("expected opus optionIndex 3, got %d", broker.lastDLReq.OptionIndex)
+	}
+
+	// 4. Reject combining --audio with --quality (exit 2)
+	app, _, out = newApp()
+	if code := app.Run(context.Background(), []string{"download", "--json", "--audio", "--quality", "1080p", "http://127.0.0.1:18080/lesson.html"}); code != output.ExitInvalidArgs {
+		t.Fatalf("expected exit 2 for --audio + --quality, got %d (%s)", code, out.String())
+	}
+
+	// 5. Reject invalid --audio-format (exit 2)
+	app, _, out = newApp()
+	if code := app.Run(context.Background(), []string{"download", "--json", "--audio-format", "wav", "http://127.0.0.1:18080/lesson.html"}); code != output.ExitInvalidArgs {
+		t.Fatalf("expected exit 2 for invalid --audio-format, got %d (%s)", code, out.String())
+	}
+
+	// 6. Missing audio options returns QUALITY_UNAVAILABLE (exit 4)
+	videoOnly := sampleParsedVideo()
+	videoOnly.Options = videoOnly.Options[:3]
+	noAudioBroker := &sseMockBroker{videoToEmit: videoOnly}
+	var noAudioOut bytes.Buffer
+	noAudioApp := &App{
+		Stdout:    &noAudioOut,
+		Stderr:    &bytes.Buffer{},
+		LookupEnv: envLookup(map[string]string{"SIFT_TOKEN": "tok-dl", "SIFT_PORT": "18787"}),
+		Transport: noAudioBroker,
+	}
+	if code := noAudioApp.Run(context.Background(), []string{"download", "--json", "--audio", "http://127.0.0.1:18080/lesson.html"}); code != output.ExitUnsupportedOrParse {
+		t.Fatalf("expected exit 4 when source has no audio options, got %d (%s)", code, noAudioOut.String())
+	}
+	var errEnv output.Envelope
+	_ = json.Unmarshal(noAudioOut.Bytes(), &errEnv)
+	if errEnv.Ok || errEnv.Error == nil || errEnv.Error.Code != "QUALITY_UNAVAILABLE" {
+		t.Fatalf("expected QUALITY_UNAVAILABLE, got %+v", errEnv)
+	}
+}

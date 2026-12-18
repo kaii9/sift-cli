@@ -7,7 +7,9 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/kaii9/sift-cli/internal/engine"
 	"github.com/kaii9/sift-cli/internal/output"
@@ -207,4 +209,107 @@ func TestTasksSingleListWarningsFailedAndNotFound(t *testing.T) {
 	if len(warns7) != 1 || warns7[0].Code != "SUBTITLE_MISSING" || warns7[0].Message == "" {
 		t.Fatalf("expected tailored SUBTITLE_MISSING warning, got %+v", warns7)
 	}
+}
+
+func TestTasksWaitCompletionTimeoutAndValidation(t *testing.T) {
+	dir := t.TempDir()
+	videoPath := filepath.Join(dir, "clip.mp4")
+	if err := os.WriteFile(videoPath, []byte("done-mp4"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. --wait polls until terminal done state and verifies file on disk
+	var calls atomic.Int32
+	var out bytes.Buffer
+	app := &App{
+		Stdout:    &out,
+		Stderr:    &bytes.Buffer{},
+		LookupEnv: envLookup(map[string]string{"SIFT_TOKEN": "tok-wait", "SIFT_PORT": "18787"}),
+		Transport: testRoundTripper(func(r *http.Request) (*http.Response, error) {
+			n := calls.Add(1)
+			status := "running"
+			progress := 0.5
+			exists := false
+			if n >= 3 {
+				status = "done"
+				progress = 1.0
+				exists = true
+			}
+			tasks := []engine.MediaTask{{
+				ID:         "vid-55",
+				Title:      "Wait Demo",
+				Status:     status,
+				Progress:   progress,
+				Filepath:   videoPath,
+				FileExists: exists,
+			}}
+			raw, _ := json.Marshal(map[string]any{"result": tasks})
+			return jsonResp(http.StatusOK, string(raw)), nil
+		}),
+	}
+	code := app.Run(context.Background(), []string{
+		"tasks", "--wait", "--poll-interval", "100ms", "--wait-timeout", "5s", "--json", "vid-55",
+	})
+	if code != output.ExitOK {
+		t.Fatalf("tasks --wait expected exit 0, got %d (%s)", code, out.String())
+	}
+	if calls.Load() < 3 {
+		t.Fatalf("expected at least 3 polls before done, got %d", calls.Load())
+	}
+	var env struct {
+		Ok       bool             `json:"ok"`
+		Data     TaskView         `json:"data"`
+		Warnings []output.Warning `json:"warnings"`
+	}
+	_ = json.Unmarshal(out.Bytes(), &env)
+	if !env.Ok || env.Data.Status != "done" || !env.Data.File.Exists || len(env.Warnings) != 0 {
+		t.Fatalf("unexpected completed wait response: %+v", env)
+	}
+
+	// 2. --wait-timeout returns ok=true with live status + WAIT_TIMEOUT warning
+	out.Reset()
+	stuckApp := &App{
+		Stdout:    &out,
+		Stderr:    &bytes.Buffer{},
+		LookupEnv: envLookup(map[string]string{"SIFT_TOKEN": "tok-wait", "SIFT_PORT": "18787"}),
+		Transport: testRoundTripper(func(r *http.Request) (*http.Response, error) {
+			tasks := []engine.MediaTask{{
+				ID:       "vid-56",
+				Title:    "Long Running",
+				Status:   "running",
+				Stage:    "下载中",
+				Progress: 0.42,
+			}}
+			raw, _ := json.Marshal(map[string]any{"result": tasks})
+			return jsonResp(http.StatusOK, string(raw)), nil
+		}),
+	}
+	code = stuckApp.Run(context.Background(), []string{
+		"tasks", "--wait", "--poll-interval", "100ms", "--wait-timeout", "150ms", "--json", "vid-56",
+	})
+	if code != output.ExitOK {
+		t.Fatalf("tasks --wait timeout expected exit 0, got %d (%s)", code, out.String())
+	}
+	var timeoutEnv struct {
+		Ok       bool             `json:"ok"`
+		Data     TaskView         `json:"data"`
+		Warnings []output.Warning `json:"warnings"`
+	}
+	_ = json.Unmarshal(out.Bytes(), &timeoutEnv)
+	if !timeoutEnv.Ok || timeoutEnv.Data.Status != "running" || len(timeoutEnv.Warnings) != 1 || timeoutEnv.Warnings[0].Code != "WAIT_TIMEOUT" {
+		t.Fatalf("expected WAIT_TIMEOUT warning with live task view, got %+v", timeoutEnv)
+	}
+
+	// 3. --wait without TASK_ID fails with exit 2
+	out.Reset()
+	if code := stuckApp.Run(context.Background(), []string{"tasks", "--wait", "--json"}); code != output.ExitInvalidArgs {
+		t.Fatalf("expected exit 2 for --wait without TASK_ID, got %d (%s)", code, out.String())
+	}
+
+	// 4. Invalid --poll-interval fails with exit 2
+	out.Reset()
+	if code := stuckApp.Run(context.Background(), []string{"tasks", "--wait", "--poll-interval", "10ms", "--json", "vid-56"}); code != output.ExitInvalidArgs {
+		t.Fatalf("expected exit 2 for too-small --poll-interval, got %d (%s)", code, out.String())
+	}
+	_ = time.Second
 }

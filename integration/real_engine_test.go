@@ -417,6 +417,34 @@ func startWorkshopMediaServer(t *testing.T, engineBin string) *fixtureServer {
 		t.Fatal(err)
 	}
 
+	// Also generate an HLS stream with a separate audio rendition to test real --audio / --audio-format mp3.
+	if out, err := exec.Command(ffmpegBin,
+		"-v", "error", "-y",
+		"-f", "lavfi", "-i", "sine=frequency=523:duration=4",
+		"-c:a", "aac", "-b:a", "128k",
+		"-f", "hls", "-hls_time", "4", "-hls_playlist_type", "vod",
+		"-hls_segment_filename", filepath.Join(siteDir, "aud_%03d.ts"),
+		filepath.Join(siteDir, "audio.m3u8"),
+	).CombinedOutput(); err != nil {
+		t.Fatalf("generate audio HLS: %v (%s)", err, string(out))
+	}
+	audioMaster := "#EXTM3U\n" +
+		"#EXT-X-STREAM-INF:BANDWIDTH=128000,CODECS=\"mp4a.40.2\"\n" +
+		"audio.m3u8\n" +
+		"#EXT-X-STREAM-INF:BANDWIDTH=600000,RESOLUTION=640x360,CODECS=\"avc1.42e01e,mp4a.40.2\"\n" +
+		"v360.m3u8\n"
+	if err := os.WriteFile(filepath.Join(siteDir, "audio_master.m3u8"), []byte(audioMaster), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	audioHTML := `<!doctype html><title>Audio Workshop</title>
+<video controls>
+  <source src="/audio_master.m3u8" type="application/x-mpegURL">
+</video>
+`
+	if err := os.WriteFile(filepath.Join(siteDir, "audio.html"), []byte(audioHTML), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
 	srv := httptest.NewServer(http.FileServer(http.Dir(siteDir)))
 	t.Cleanup(srv.Close)
 
@@ -508,6 +536,10 @@ func TestX01RealEngineEndToEndAcceptance(t *testing.T) {
 					IsolateParseEvents bool `json:"isolateParseEvents"`
 					SubtitleStatus     bool `json:"subtitleStatus"`
 				} `json:"capabilities"`
+				EngineSettings *struct {
+					MaxConcurrent  int `json:"maxConcurrent"`
+					SpeedLimitKBPS int `json:"speedLimitKbps"`
+				} `json:"engineSettings"`
 			} `json:"data"`
 		}
 		if err := json.Unmarshal([]byte(res.Stdout), &env); err != nil {
@@ -519,7 +551,11 @@ func TestX01RealEngineEndToEndAcceptance(t *testing.T) {
 		if env.Data.Capabilities == nil || !env.Data.Capabilities.SubtitleSearch || !env.Data.Capabilities.ClientRequestID || !env.Data.Capabilities.ReadOnlyParse {
 			t.Fatalf("expected full engine capabilities in doctor response: %s", res.Stdout)
 		}
-		t.Logf("doctor OK: engineVersion=%s capabilities=full", env.Data.EngineVersion)
+		if env.Data.EngineSettings == nil || env.Data.EngineSettings.MaxConcurrent <= 0 {
+			t.Fatalf("expected non-empty engineSettings in doctor response: %s", res.Stdout)
+		}
+		t.Logf("doctor OK: engineVersion=%s capabilities=full maxConcurrent=%d speedLimitKbps=%d",
+			env.Data.EngineVersion, env.Data.EngineSettings.MaxConcurrent, env.Data.EngineSettings.SpeedLimitKBPS)
 
 		// Empty-library search must now report subtitleSearch="supported" via capabilities RPC!
 		emptySearch := runCLI(t, cliBin, nil, "search", "--json", "--config", cfgPath, "--", "NothingYet")
@@ -933,6 +969,67 @@ func TestX01RealEngineEndToEndAcceptance(t *testing.T) {
 			t.Fatalf("expected 360p HLS task done, got %+v", data)
 		}
 		t.Logf("multi-res quality cap verified: 240p rejected, 480p selected 360p and finished (%s)", qEnv.Data.TaskID)
+	})
+
+	// =========================================================================
+	// 5c. Audio-only MP3 extraction + built-in `tasks --wait` against real v2.8.0 engine
+	// =========================================================================
+	t.Run("AudioOnlyMP3AndTasksWait", func(t *testing.T) {
+		audioURL := fx.server.URL + "/audio.html"
+		audioDir := filepath.Join(outRoot, "audio-mp3")
+
+		subRes := runCLI(t, cliBin, nil, "download", "--json", "--config", cfgPath, "--audio-format", "mp3", "--output", audioDir, "--", audioURL)
+		if subRes.ExitCode != 0 {
+			t.Fatalf("download --audio-format mp3 failed (rc=%d): %s %s", subRes.ExitCode, subRes.Stdout, subRes.Stderr)
+		}
+		var dlEnv struct {
+			Ok   bool `json:"ok"`
+			Data struct {
+				TaskID         string `json:"taskId"`
+				SelectedOption struct {
+					Kind    string `json:"kind"`
+					Convert string `json:"convert"`
+				} `json:"selectedOption"`
+			} `json:"data"`
+		}
+		if err := json.Unmarshal([]byte(subRes.Stdout), &dlEnv); err != nil {
+			t.Fatalf("decode audio download: %v", err)
+		}
+		if !dlEnv.Ok || dlEnv.Data.TaskID == "" || dlEnv.Data.SelectedOption.Kind != "audio" || dlEnv.Data.SelectedOption.Convert != "mp3" {
+			t.Fatalf("unexpected audio download payload: %s", subRes.Stdout)
+		}
+
+		// Use built-in `tasks --wait` instead of external polling loop.
+		waitRes := runCLI(t, cliBin, nil, "tasks", "--wait", "--poll-interval", "200ms", "--wait-timeout", "60s", "--json", "--config", cfgPath, dlEnv.Data.TaskID)
+		if waitRes.ExitCode != 0 {
+			t.Fatalf("tasks --wait failed (rc=%d): %s %s", waitRes.ExitCode, waitRes.Stdout, waitRes.Stderr)
+		}
+		var taskEnv struct {
+			Ok   bool `json:"ok"`
+			Data struct {
+				Status string `json:"status"`
+				File   struct {
+					Path   string `json:"path"`
+					Exists bool   `json:"exists"`
+					Size   int64  `json:"size"`
+				} `json:"file"`
+			} `json:"data"`
+		}
+		if err := json.Unmarshal([]byte(waitRes.Stdout), &taskEnv); err != nil {
+			t.Fatalf("decode tasks --wait: %v", err)
+		}
+		if !taskEnv.Ok || taskEnv.Data.Status != "done" || !taskEnv.Data.File.Exists || taskEnv.Data.File.Size <= 0 {
+			t.Fatalf("audio task did not finish cleanly via tasks --wait: %s", waitRes.Stdout)
+		}
+		if !strings.EqualFold(filepath.Ext(taskEnv.Data.File.Path), ".mp3") {
+			t.Fatalf("expected .mp3 output file, got %s", taskEnv.Data.File.Path)
+		}
+		pm := ffprobeMedia(t, fx.ffprobeBin, taskEnv.Data.File.Path)
+		if !pm.HasAudio || pm.HasVideo || math.Abs(pm.Duration-4.0) > 0.5 {
+			t.Fatalf("expected ~4s audio-only MP3, got %+v (%s)", pm, taskEnv.Data.File.Path)
+		}
+		t.Logf("audio MP3 + tasks --wait verified: taskId=%s duration=%.3fs size=%d path=%s",
+			dlEnv.Data.TaskID, pm.Duration, taskEnv.Data.File.Size, taskEnv.Data.File.Path)
 	})
 
 	// =========================================================================

@@ -1,7 +1,7 @@
 # Sift CLI JSON Contract v1
 
 - **Protocol Version (`schemaVersion`)**: `1`
-- **Minimum Sift Engine Version**: `2.7.0` (requires local HTTP RPC `/api/rpc`, SSE `/api/events`, native/yt-dlp section clipping with subtitle alignment, and library subtitle cue search)
+- **Minimum Sift Engine Version**: `2.7.0` (recommended: `2.8.0+`, requires local HTTP RPC `/api/rpc`, SSE `/api/events`, native/yt-dlp section clipping with subtitle alignment, and library subtitle cue search)
 - **Transport**: Fixed loopback `http://127.0.0.1:<port>`, HTTP redirects disabled, system proxies bypassed
 - **Authentication**: `Authorization: Bearer <token>` loaded from restricted (`0600`) config file or `SIFT_TOKEN` environment variable. CLI flags for tokens are explicitly forbidden. Tokens are scrubbed from all stdout/stderr output.
 
@@ -73,14 +73,15 @@ Optional `error.details` object may carry structured machine-readable context (s
 | `NO_SUBTITLES_DETECTED` | `download` | `--subtitle` was requested, but parse metadata reported zero subtitles (engine will still attempt best-effort subtitle fetch) |
 | `SUBTITLE_MISSING` | `tasks` | Task finished (`done`/`exists`) with `saveSubs: true`, but no existing subtitle attachment was delivered; primary video is preserved |
 | `PRIMARY_FILE_MISSING` | `tasks` | Task status is `done`/`exists`, but primary file does not exist on disk |
+| `WAIT_TIMEOUT` | `tasks` | `--wait` reached `--wait-timeout` while the task is still active (`queued`/`running`/`merging`); returns `ok: true` with current live status |
 | `SUBTITLE_SEARCH_UNSUPPORTED` | `search` | Connected engine build does not appear to support subtitle cue indexing |
 
 ## Commands Summary
 
 | Command | Engine RPC(s) | Side Effects |
 | --- | --- | --- |
-| `sift-cli doctor --json` | `ping` (+ optional `capabilities`) | Read-only |
+| `sift-cli doctor --json` | `ping` (+ optional `capabilities`, read-only safe `settingsGet`) | Read-only (surfaces `engineSettings.maxConcurrent` / `speedLimitKbps` on v2.8.0+ without exposing credentials) |
 | `sift-cli inspect --json [--probe] <URL>` | `detectLinks` (+ optional read-only SSE `parse` when `--probe` is set) | Read-only (no history write, no queue write) |
-| `sift-cli download --json [flags] <URL>` | `detectLinks` → SSE `/api/events` → `parse` (`isolateEvents: true`) → `download` (optional `clientRequestId`) | Submits at most 1 media task; never auto-retries after submission |
-| `sift-cli tasks --json [TASK_ID]` | `taskList` | Read-only (includes `subtitleStatus`, `clientRequestId`, `engineWarnings` when available) |
+| `sift-cli download --json [flags] <URL>` | `detectLinks` → SSE `/api/events` → `parse` (`isolateEvents: true`) → `download` (supports `--quality`, `--audio`/`--audio-format`, `--subtitle`, `--start`/`--end`, `--request-id`) | Submits at most 1 media task; never auto-retries after submission |
+| `sift-cli tasks --json [--wait] [TASK_ID]` | `taskList` (polled when `--wait` is set) | Read-only (includes `subtitleStatus`, `clientRequestId`, `engineWarnings`, disk verification) |
 | `sift-cli search --json [flags] <TEXT>` | `historyList` (+ `capabilities` / `historyFacets` on zero subtitle matches) | Read-only |

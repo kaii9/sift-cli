@@ -1,0 +1,103 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag (leave empty to use v<ClientVersion>, e.g. v0.3.0)'
+        required: false
+        default: ''
+      draft:
+        description: 'Create as draft release'
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+jobs:
+  verify:
+    name: Verify (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest, ubuntu-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.25.x'
+      - name: Check formatting
+        shell: bash
+        run: test -z "$(gofmt -l .)" || (gofmt -l . && exit 1)
+      - name: Go vet and race tests
+        run: |
+          go vet ./...
+          go test -race -count=1 ./...
+
+  release:
+    name: Package & Publish Release
+    needs: [verify]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.25.x'
+      - name: Resolve version and build all 6 platform archives
+        id: build
+        run: |
+          set -euo pipefail
+          SRC_VER="$(grep -E 'ClientVersion\s*=' internal/version/version.go | sed -E 's/.*"([^"]+)".*/\1/')"
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            TAG="${GITHUB_REF#refs/tags/}"
+          elif [ -n "${{ inputs.tag }}" ]; then
+            TAG="${{ inputs.tag }}"
+          else
+            TAG="v${SRC_VER}"
+          fi
+          VER="${TAG#v}"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "version=${VER}" >> "$GITHUB_OUTPUT"
+
+          VERSION="${VER}" ./scripts/build-release.sh
+          ls -la "dist/v${VER}"
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          TAG="${{ steps.build.outputs.tag }}"
+          VER="${{ steps.build.outputs.version }}"
+          ASSETS="dist/v${VER}"
+          DRAFT_FLAG=""
+          if [ "${{ inputs.draft }}" = "true" ]; then
+            DRAFT_FLAG="--draft"
+          fi
+          cat > release-notes.md << EOF
+          # Sift CLI ${TAG}
+
+          Standalone, zero-dependency Go CLI bridge for [Sift (析流) v2.8.0+](https://github.com/kaii9/sift/releases/latest) and [Sift Agent Skill](https://github.com/kaii9/sift-skill) (JSON contract \`schemaVersion: 1\`).
+
+          ## Highlights
+          - Verified against Sift Engine **v2.8.0** (parse cache, multi-connection native streams, concurrent subtitle/danmaku post-processing, Tailscale companion \`127.0.0.1\` loopback listener, and global speed limit).
+          - \`sift-cli doctor --json\`: surfaces safe \`engineSettings\` (\`maxConcurrent\`, \`speedLimitKbps\`) alongside \`capabilities\` without ever exposing proxy/cookie/API-key secrets.
+          - \`sift-cli download --audio [--audio-format best|mp3|aac|opus]\`: audio-only and MP3 extraction.
+          - \`sift-cli tasks --wait [--poll-interval 2s] [--wait-timeout 10m] <TASK_ID>\`: built-in safe polling with disk verification and \`WAIT_TIMEOUT\` warning.
+          - Full 6-target archives matching Sift v2.8.0 (\`darwin/arm64\`, \`darwin/amd64\`, \`windows/amd64\`, \`windows/arm64\`, \`linux/amd64\`, \`linux/arm64\`) + \`SHA256SUMS.txt\`.
+          EOF
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release edit "$TAG" --title "Sift CLI ${TAG}" --notes-file release-notes.md
+            gh release upload "$TAG" "${ASSETS}"/* --clobber
+          else
+            gh release create "$TAG" "${ASSETS}"/* \
+              --title "Sift CLI ${TAG}" \
+              --notes-file release-notes.md \
+              $DRAFT_FLAG
+          fi

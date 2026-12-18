@@ -2,7 +2,7 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-VERSION="${VERSION:-0.2.0}"
+VERSION="${VERSION:-0.3.0}"
 COMMIT="${COMMIT:-$(git -C "$ROOT" rev-parse --short HEAD 2>/dev/null || echo dev)}"
 BUILD_DATE="${BUILD_DATE:-$(date -u +"%Y-%m-%dT%H:%M:%SZ")}"
 OUT_DIR="${OUT_DIR:-$ROOT/dist/v${VERSION}}"
@@ -37,7 +37,11 @@ build_target() {
 }
 
 build_target darwin arm64 "" "tar.gz"
+build_target darwin amd64 "" "tar.gz"
 build_target windows amd64 ".exe" "zip"
+build_target windows arm64 ".exe" "zip"
+build_target linux amd64 "" "tar.gz"
+build_target linux arm64 "" "tar.gz"
 
 (
   cd "$OUT_DIR"

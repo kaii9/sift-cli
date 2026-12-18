@@ -22,6 +22,7 @@ type DoctorData struct {
 	Authenticated   bool                       `json:"authenticated"`
 	TokenSource     string                     `json:"tokenSource"`
 	Capabilities    *engine.EngineCapabilities `json:"capabilities,omitempty"`
+	EngineSettings  *engine.EngineSettings     `json:"engineSettings,omitempty"`
 }
 
 func (a *App) runDoctor(ctx context.Context, rawArgs []string) int {
@@ -57,6 +58,10 @@ func (a *App) runDoctor(ctx context.Context, rawArgs []string) int {
 	if caps, ok, cerr := client.Capabilities(ctx); cerr == nil && ok {
 		capsPtr = &caps
 	}
+	var settingsPtr *engine.EngineSettings
+	if st, ok, serr := client.SafeSettings(ctx); serr == nil && ok {
+		settingsPtr = &st
+	}
 
 	data := DoctorData{
 		ClientVersion:   version.ClientVersion,
@@ -67,6 +72,7 @@ func (a *App) runDoctor(ctx context.Context, rawArgs []string) int {
 		Authenticated:   true,
 		TokenSource:     cfg.TokenSource,
 		Capabilities:    capsPtr,
+		EngineSettings:  settingsPtr,
 	}
 
 	if parsed.Global.JSON {
@@ -77,16 +83,24 @@ func (a *App) runDoctor(ctx context.Context, rawArgs []string) int {
 	_, _ = fmt.Fprintf(a.Stdout, "Sift CLI %s (protocol v%d)\n", data.ClientVersion, data.ProtocolVersion)
 	_, _ = fmt.Fprintf(a.Stdout, "Engine: %s (%s)\n", data.EngineVersion, data.Endpoint)
 	_, _ = fmt.Fprintf(a.Stdout, "Status: connected & authenticated (token source: %s)\n", data.TokenSource)
+	if data.EngineSettings != nil {
+		speedLabel := "unlimited"
+		if data.EngineSettings.SpeedLimitKBPS > 0 {
+			speedLabel = fmt.Sprintf("%d KB/s", data.EngineSettings.SpeedLimitKBPS)
+		}
+		_, _ = fmt.Fprintf(a.Stdout, "Settings: maxConcurrent=%d, speedLimit=%s\n", data.EngineSettings.MaxConcurrent, speedLabel)
+	}
 	return output.ExitOK
 }
 
 // VersionData is the structured JSON payload for `sift-cli version --json`.
 type VersionData struct {
-	ClientVersion    string `json:"clientVersion"`
-	ProtocolVersion  int    `json:"protocolVersion"`
-	MinEngineVersion string `json:"minEngineVersion"`
-	Commit           string `json:"commit"`
-	BuildDate        string `json:"buildDate"`
+	ClientVersion            string `json:"clientVersion"`
+	ProtocolVersion          int    `json:"protocolVersion"`
+	MinEngineVersion         string `json:"minEngineVersion"`
+	RecommendedEngineVersion string `json:"recommendedEngineVersion"`
+	Commit                   string `json:"commit"`
+	BuildDate                string `json:"buildDate"`
 }
 
 func (a *App) runVersion(rawArgs []string) int {
@@ -95,18 +109,19 @@ func (a *App) runVersion(rawArgs []string) int {
 		return a.fail(detectJSONIntent(rawArgs), perr)
 	}
 	data := VersionData{
-		ClientVersion:    version.ClientVersion,
-		ProtocolVersion:  version.ProtocolVersion,
-		MinEngineVersion: version.MinEngineVersion,
-		Commit:           version.Commit,
-		BuildDate:        version.BuildDate,
+		ClientVersion:            version.ClientVersion,
+		ProtocolVersion:          version.ProtocolVersion,
+		MinEngineVersion:         version.MinEngineVersion,
+		RecommendedEngineVersion: version.RecommendedEngineVersion,
+		Commit:                   version.Commit,
+		BuildDate:                version.BuildDate,
 	}
 	if parsed.Global.JSON {
 		_ = output.WriteSuccessJSON(a.Stdout, data, nil)
 		return output.ExitOK
 	}
-	_, _ = fmt.Fprintf(a.Stdout, "sift-cli %s (protocol v%d, min engine %s, commit %s)\n",
-		data.ClientVersion, data.ProtocolVersion, data.MinEngineVersion, data.Commit)
+	_, _ = fmt.Fprintf(a.Stdout, "sift-cli %s (protocol v%d, min engine %s, recommended %s, commit %s)\n",
+		data.ClientVersion, data.ProtocolVersion, data.MinEngineVersion, data.RecommendedEngineVersion, data.Commit)
 	return output.ExitOK
 }
 

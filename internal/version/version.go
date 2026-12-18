@@ -6,11 +6,14 @@ const (
 
 	// MinEngineVersion is the minimum Sift Engine version with local HTTP RPC/SSE support.
 	MinEngineVersion = "2.7.0"
+
+	// RecommendedEngineVersion is the current Sift Engine release verified against this CLI.
+	RecommendedEngineVersion = "2.8.0"
 )
 
 var (
 	// ClientVersion may be overridden via -ldflags at build time.
-	ClientVersion = "0.2.0"
+	ClientVersion = "0.3.0"
 	Commit        = "dev"
 	BuildDate     = "unknown"
 )

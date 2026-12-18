@@ -161,3 +161,69 @@ func TestInvalidArgumentsAndUnknownCommand(t *testing.T) {
 		t.Fatalf("expected exit 2 for unknown command, got %d", code)
 	}
 }
+
+func TestDoctorV280SettingsAndNoSensitiveLeak(t *testing.T) {
+	var stdout, stderr bytes.Buffer
+	app := &App{
+		Stdout:    &stdout,
+		Stderr:    &stderr,
+		LookupEnv: envLookup(map[string]string{"SIFT_TOKEN": "tok-doc-280", "SIFT_PORT": "18787"}),
+		Transport: testRoundTripper(func(r *http.Request) (*http.Response, error) {
+			body, _ := io.ReadAll(r.Body)
+			var req struct {
+				Method string `json:"method"`
+			}
+			_ = json.Unmarshal(body, &req)
+			switch req.Method {
+			case "ping":
+				return jsonResp(http.StatusOK, `{"result":"2.8.0"}`), nil
+			case "capabilities":
+				return jsonResp(http.StatusOK, `{"result":{"engineVersion":"2.8.0","appVersion":"2.8.0","httpRpc":true,"sse":true,"subtitleSearch":true,"sectionSubtitleAlign":true,"nativeSectionClip":true,"clientRequestId":true,"readOnlyParse":true,"isolateParseEvents":true,"subtitleStatus":true}}`), nil
+			case "settingsGet":
+				return jsonResp(http.StatusOK, `{"result":{"max_concurrent":4,"speed_limit_kbps":5120,"proxy":"http://secretuser:secretpass@proxy.local:8080","yt_api_key":"AIzaSecretKeyShouldNeverLeak","cookie_file":"/tmp/cookies.txt"}}`), nil
+			default:
+				return jsonResp(http.StatusOK, `{"error":"unknown method"}`), nil
+			}
+		}),
+	}
+
+	code := app.Run(context.Background(), []string{"doctor", "--json"})
+	if code != output.ExitOK {
+		t.Fatalf("expected exit 0, got %d (%s)", code, stdout.String())
+	}
+	rawOut := stdout.String()
+	for _, secret := range []string{"secretuser", "secretpass", "AIzaSecretKeyShouldNeverLeak", "/tmp/cookies.txt"} {
+		if strings.Contains(rawOut, secret) {
+			t.Fatalf("sensitive settings field %q leaked in doctor output: %s", secret, rawOut)
+		}
+	}
+	var env struct {
+		Ok   bool       `json:"ok"`
+		Data DoctorData `json:"data"`
+	}
+	if err := json.Unmarshal(stdout.Bytes(), &env); err != nil {
+		t.Fatalf("unmarshal doctor JSON: %v", err)
+	}
+	if !env.Ok || env.Data.EngineVersion != "2.8.0" || env.Data.EngineSettings == nil {
+		t.Fatalf("expected v2.8.0 engineSettings, got %+v", env.Data)
+	}
+	if env.Data.EngineSettings.MaxConcurrent != 4 || env.Data.EngineSettings.SpeedLimitKBPS != 5120 {
+		t.Fatalf("unexpected engineSettings: %+v", env.Data.EngineSettings)
+	}
+
+	stdout.Reset()
+	code = app.Run(context.Background(), []string{"version", "--json"})
+	if code != output.ExitOK {
+		t.Fatalf("version expected exit 0, got %d", code)
+	}
+	var verEnv struct {
+		Ok   bool        `json:"ok"`
+		Data VersionData `json:"data"`
+	}
+	if err := json.Unmarshal(stdout.Bytes(), &verEnv); err != nil {
+		t.Fatalf("unmarshal version JSON: %v", err)
+	}
+	if !verEnv.Ok || verEnv.Data.RecommendedEngineVersion != "2.8.0" || verEnv.Data.MinEngineVersion != "2.7.0" {
+		t.Fatalf("unexpected version payload: %+v", verEnv.Data)
+	}
+}

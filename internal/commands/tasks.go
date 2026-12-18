@@ -7,9 +7,17 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/kaii9/sift-cli/internal/engine"
 	"github.com/kaii9/sift-cli/internal/output"
+)
+
+const (
+	defaultTaskPollInterval = 2 * time.Second
+	minTaskPollInterval     = 100 * time.Millisecond
+	maxTaskPollInterval     = 30 * time.Second
+	defaultTaskWaitTimeout  = 10 * time.Minute
 )
 
 // FileStatus reports the path, disk existence, and size of a primary file or attachment.
@@ -57,7 +65,12 @@ type TaskListData struct {
 }
 
 func (a *App) runTasks(ctx context.Context, rawArgs []string) int {
-	parsed, perr := parseCommandArgs(rawArgs, nil)
+	specs := []flagSpec{
+		{Name: "wait", TakesVal: false},
+		{Name: "poll-interval", TakesVal: true},
+		{Name: "wait-timeout", TakesVal: true},
+	}
+	parsed, perr := parseCommandArgs(rawArgs, specs)
 	if perr != nil {
 		return a.fail(detectJSONIntent(rawArgs), perr)
 	}
@@ -87,11 +100,51 @@ func (a *App) runTasks(ctx context.Context, rawArgs []string) int {
 		}
 	}
 
+	waitMode := parsed.Bools["wait"]
+	pollInterval := defaultTaskPollInterval
+	if rawPI, ok := parsed.Values["poll-interval"]; ok {
+		d, err := time.ParseDuration(strings.TrimSpace(rawPI))
+		if err != nil || d < minTaskPollInterval || d > maxTaskPollInterval {
+			return a.fail(parsed.Global.JSON, output.NewError(
+				"INVALID_ARGUMENT",
+				fmt.Sprintf("invalid --poll-interval %q: expected a duration between %s and %s", rawPI, minTaskPollInterval, maxTaskPollInterval),
+				output.ExitInvalidArgs,
+				false,
+			))
+		}
+		pollInterval = d
+	}
+	waitTimeout := defaultTaskWaitTimeout
+	if rawWT, ok := parsed.Values["wait-timeout"]; ok {
+		d, err := time.ParseDuration(strings.TrimSpace(rawWT))
+		if err != nil || d <= 0 {
+			return a.fail(parsed.Global.JSON, output.NewError(
+				"INVALID_ARGUMENT",
+				fmt.Sprintf("invalid --wait-timeout %q: expected a positive duration such as 60s or 5m", rawWT),
+				output.ExitInvalidArgs,
+				false,
+			))
+		}
+		waitTimeout = d
+	}
+	if waitMode && targetID == "" {
+		return a.fail(parsed.Global.JSON, output.NewError(
+			"INVALID_ARGUMENT",
+			"--wait requires a TASK_ID argument: sift-cli tasks --wait [--json] <TASK_ID>",
+			output.ExitInvalidArgs,
+			false,
+		))
+	}
+
 	cfg, cerr := a.loadConfig(parsed.Global)
 	if cerr != nil {
 		return a.fail(parsed.Global.JSON, cerr)
 	}
 	client := a.newClient(cfg, parsed.Global.Timeout)
+
+	if targetID != "" && waitMode {
+		return a.waitForSingleTask(ctx, client, cfg.Token, targetID, pollInterval, waitTimeout, parsed.Global.JSON)
+	}
 
 	rawTasks, rerr := client.TaskList(ctx)
 	if rerr != nil {
@@ -140,6 +193,96 @@ func (a *App) runTasks(ctx context.Context, rawArgs []string) int {
 		_, _ = fmt.Fprintf(a.Stdout, "%s\t[%s]\t%.0f%%\t%s\n", v.TaskID, v.Status, v.Progress*100, v.Title)
 	}
 	return output.ExitOK
+}
+
+func isTerminalTaskStatus(status string) bool {
+	switch status {
+	case "done", "exists", "failed", "canceled":
+		return true
+	default:
+		return false
+	}
+}
+
+func (a *App) waitForSingleTask(
+	ctx context.Context,
+	client *engine.Client,
+	token string,
+	targetID string,
+	pollInterval time.Duration,
+	waitTimeout time.Duration,
+	asJSON bool,
+) int {
+	nowFn := a.Now
+	if nowFn == nil {
+		nowFn = time.Now
+	}
+	deadline := nowFn().Add(waitTimeout)
+
+	for {
+		rawTasks, rerr := client.TaskList(ctx)
+		if rerr != nil {
+			return a.fail(asJSON, rerr, token)
+		}
+
+		var matched *engine.MediaTask
+		for i := range rawTasks {
+			if matchesTaskID(rawTasks[i], targetID) {
+				matched = &rawTasks[i]
+				break
+			}
+		}
+		if matched == nil {
+			return a.fail(asJSON, output.NewError(
+				"TASK_NOT_FOUND",
+				fmt.Sprintf("media task %q was not found in the Sift queue", targetID),
+				output.ExitSubmissionOrTaskError,
+				false,
+			).WithDetails(map[string]any{"taskId": targetID}), token)
+		}
+
+		if isTerminalTaskStatus(matched.Status) {
+			view, warnings := buildTaskView(*matched)
+			if asJSON {
+				_ = output.WriteSuccessJSON(a.Stdout, view, warnings, token)
+				return output.ExitOK
+			}
+			printTaskView(a.Stdout, view, warnings)
+			return output.ExitOK
+		}
+
+		remaining := deadline.Sub(nowFn())
+		if remaining <= 0 {
+			view, warnings := buildTaskView(*matched)
+			warnings = append(warnings, output.Warning{
+				Code:    "WAIT_TIMEOUT",
+				Message: fmt.Sprintf("task %s is still %s after waiting %s; re-run `sift-cli tasks --wait --json %s` to keep tracking", view.TaskID, view.Status, waitTimeout, view.TaskID),
+			})
+			if asJSON {
+				_ = output.WriteSuccessJSON(a.Stdout, view, warnings, token)
+				return output.ExitOK
+			}
+			printTaskView(a.Stdout, view, warnings)
+			return output.ExitOK
+		}
+
+		sleepDur := pollInterval
+		if remaining < sleepDur {
+			sleepDur = remaining
+		}
+		timer := time.NewTimer(sleepDur)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return a.fail(asJSON, output.NewError(
+				"ENGINE_TIMEOUT",
+				fmt.Sprintf("waiting for task %s was canceled or timed out", targetID),
+				output.ExitConnectionOrAuth,
+				true,
+			), token)
+		case <-timer.C:
+		}
+	}
 }
 
 func matchesTaskID(t engine.MediaTask, query string) bool {
@@ -315,10 +458,16 @@ Query Sift media download tasks. When TASK_ID is provided, returns that
 single task (including file existence and attachments) or exits with
 TASK_NOT_FOUND if absent.
 
+Pass --wait with TASK_ID to poll until the task reaches a terminal state
+(done, exists, failed, or canceled) or --wait-timeout expires.
+
 Flags:
-  --json             Output a single structured JSON object
-  --port <int>       Override local loopback port (default: 8787)
-  --config <path>    Path to config JSON file
-  --timeout <dur>    RPC timeout (default: 15s)
-  -h, --help         Show this help
+  --json                  Output a single structured JSON object
+  --wait                  Wait until TASK_ID finishes (requires TASK_ID)
+  --poll-interval <dur>   Polling interval when --wait is set (default: 2s, 100ms-30s)
+  --wait-timeout <dur>    Max duration for --wait before returning live status (default: 10m)
+  --port <int>            Override local loopback port (default: 8787)
+  --config <path>         Path to config JSON file
+  --timeout <dur>         Per-RPC timeout (default: 15s)
+  -h, --help              Show this help
 `

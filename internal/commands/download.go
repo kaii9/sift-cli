@@ -15,13 +15,16 @@ import (
 	"github.com/kaii9/sift-cli/internal/output"
 )
 
-// SelectedOptionData summarizes the chosen video option returned by `sift-cli download --json`.
+// SelectedOptionData summarizes the chosen video or audio option returned by `sift-cli download --json`.
 type SelectedOptionData struct {
 	Index           int    `json:"index"`
+	Kind            string `json:"kind,omitempty"`
 	Label           string `json:"label"`
 	Tag             string `json:"tag"`
 	Resolution      int    `json:"resolution"`
 	ResolutionKnown bool   `json:"resolutionKnown"`
+	AudioCodec      string `json:"audioCodec,omitempty"`
+	Convert         string `json:"convert,omitempty"`
 }
 
 // DownloadData is the structured JSON payload returned immediately upon successful download submission.
@@ -42,6 +45,8 @@ type DownloadData struct {
 func (a *App) runDownload(ctx context.Context, rawArgs []string) int {
 	specs := []flagSpec{
 		{Name: "quality", Alias: "q", TakesVal: true},
+		{Name: "audio", Alias: "audio-only", TakesVal: false},
+		{Name: "audio-format", TakesVal: true},
 		{Name: "subtitle", Alias: "subtitles", TakesVal: false},
 		{Name: "output", Alias: "o", TakesVal: true},
 		{Name: "start", TakesVal: true},
@@ -86,7 +91,7 @@ func (a *App) runDownload(ctx context.Context, rawArgs []string) int {
 		))
 	}
 
-	// Validate --quality cap if provided.
+	// Validate --quality cap and --audio / --audio-format if provided.
 	var maxRes int
 	if rawQ, ok := parsed.Values["quality"]; ok {
 		capRes, qerr := parseQualityCap(rawQ)
@@ -94,6 +99,40 @@ func (a *App) runDownload(ctx context.Context, rawArgs []string) int {
 			return a.fail(parsed.Global.JSON, qerr)
 		}
 		maxRes = capRes
+	}
+
+	audioOnly := parsed.Bools["audio"]
+	var audioFormat string
+	if rawAF, ok := parsed.Values["audio-format"]; ok {
+		af := strings.ToLower(strings.TrimSpace(rawAF))
+		switch af {
+		case "best", "mp3", "aac", "opus":
+			audioFormat = af
+		default:
+			return a.fail(parsed.Global.JSON, output.NewError(
+				"INVALID_ARGUMENT",
+				fmt.Sprintf("invalid --audio-format %q: expected best, mp3, aac, or opus", rawAF),
+				output.ExitInvalidArgs,
+				false,
+			))
+		}
+		if parsed.SetFlags["audio"] && !parsed.Bools["audio"] {
+			return a.fail(parsed.Global.JSON, output.NewError(
+				"INVALID_ARGUMENT",
+				"--audio-format cannot be combined with --audio=false",
+				output.ExitInvalidArgs,
+				false,
+			))
+		}
+		audioOnly = true
+	}
+	if audioOnly && parsed.SetFlags["quality"] {
+		return a.fail(parsed.Global.JSON, output.NewError(
+			"INVALID_ARGUMENT",
+			"--audio/--audio-format cannot be combined with --quality (video resolution cap)",
+			output.ExitInvalidArgs,
+			false,
+		))
 	}
 
 	// Validate --start / --end pair and bounds.
@@ -255,8 +294,14 @@ func (a *App) runDownload(ctx context.Context, rawArgs []string) int {
 		}
 	}
 
-	// Step 4: Choose quality option strictly according to v1 contract.
-	chosen, qselErr := selectVideoOption(video.Options, maxRes)
+	// Step 4: Choose video or audio option strictly according to v1 contract.
+	var chosen engine.QualityOption
+	var qselErr *output.CLIError
+	if audioOnly {
+		chosen, qselErr = selectAudioOption(video.Options, audioFormat)
+	} else {
+		chosen, qselErr = selectVideoOption(video.Options, maxRes)
+	}
 	if qselErr != nil {
 		return a.fail(parsed.Global.JSON, qselErr, cfg.Token)
 	}
@@ -315,10 +360,13 @@ func (a *App) runDownload(ctx context.Context, rawArgs []string) int {
 		URL:      firstNonEmpty(task.URL, targetURL),
 		SelectedOption: SelectedOptionData{
 			Index:           chosen.Index,
+			Kind:            chosen.Kind,
 			Label:           chosen.Label,
 			Tag:             chosen.Tag,
 			Resolution:      reportedRes,
 			ResolutionKnown: knownRes,
+			AudioCodec:      chosen.AudioCodec,
+			Convert:         chosen.Convert,
 		},
 		SubtitleRequested: saveSubs,
 		Section:           section,
@@ -461,6 +509,64 @@ func selectVideoOption(options []engine.QualityOption, maxRes int) (engine.Quali
 	})
 }
 
+func selectAudioOption(options []engine.QualityOption, audioFormat string) (engine.QualityOption, *output.CLIError) {
+	var audioOpts []engine.QualityOption
+	var sourceOpts []engine.QualityOption
+	for _, opt := range options {
+		if opt.Kind == "audio" {
+			audioOpts = append(audioOpts, opt)
+			if strings.TrimSpace(opt.Convert) == "" {
+				sourceOpts = append(sourceOpts, opt)
+			}
+		}
+	}
+	if len(audioOpts) == 0 {
+		return engine.QualityOption{}, output.NewError(
+			"QUALITY_UNAVAILABLE",
+			"parsed resource exposed no separate audio-only options",
+			output.ExitUnsupportedOrParse,
+			false,
+		).WithDetails(map[string]any{
+			"requestedAudioFormat": firstNonEmpty(audioFormat, "best"),
+			"availableAudioCount":  0,
+		})
+	}
+
+	switch audioFormat {
+	case "", "best":
+		if len(sourceOpts) > 0 {
+			return sourceOpts[0], nil
+		}
+		return audioOpts[0], nil
+	case "mp3":
+		for _, opt := range audioOpts {
+			if strings.EqualFold(strings.TrimSpace(opt.Convert), "mp3") || strings.EqualFold(strings.TrimSpace(opt.AudioCodec), "mp3") {
+				return opt, nil
+			}
+		}
+	case "aac", "opus":
+		for _, opt := range sourceOpts {
+			if strings.EqualFold(strings.TrimSpace(opt.AudioCodec), audioFormat) {
+				return opt, nil
+			}
+		}
+	}
+
+	avail := make([]string, 0, len(audioOpts))
+	for _, opt := range audioOpts {
+		avail = append(avail, opt.Label)
+	}
+	return engine.QualityOption{}, output.NewError(
+		"QUALITY_UNAVAILABLE",
+		fmt.Sprintf("requested audio format %q is not available for this source", audioFormat),
+		output.ExitUnsupportedOrParse,
+		false,
+	).WithDetails(map[string]any{
+		"requestedAudioFormat":  audioFormat,
+		"availableAudioOptions": avail,
+	})
+}
+
 func firstNonEmpty(vals ...string) string {
 	for _, v := range vals {
 		if s := strings.TrimSpace(v); s != "" {
@@ -482,6 +588,8 @@ errors after submission, returns SUBMISSION_UNKNOWN without auto-retrying.
 Flags:
   --json                   Output a single structured JSON object
   -q, --quality <cap>      Max video resolution cap (e.g. 1080p, 720p, 4k)
+  --audio                  Download audio-only track instead of video
+  --audio-format <fmt>     Audio format: best, mp3, aac, opus (implies --audio)
   --subtitle               Download subtitles (best-effort; video preserved if missing)
   -o, --output <dir>       Custom output directory
   --start <sec>            Clip start time in seconds (must pair with --end)

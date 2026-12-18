@@ -34,6 +34,12 @@ type EngineCapabilities struct {
 	SubtitleStatus       bool   `json:"subtitleStatus"`
 }
 
+// EngineSettings exposes non-sensitive runtime settings from Sift Engine (such as v2.8.0 global speed limit).
+type EngineSettings struct {
+	MaxConcurrent  int `json:"maxConcurrent"`
+	SpeedLimitKBPS int `json:"speedLimitKbps"`
+}
+
 // QualityOption mirrors sift.QualityOption returned inside parseResult.
 type QualityOption struct {
 	Index           int    `json:"index"`
@@ -187,6 +193,31 @@ func (c *Client) Capabilities(ctx context.Context) (EngineCapabilities, bool, *o
 		return EngineCapabilities{}, false, nil
 	}
 	return res, true, nil
+}
+
+// SafeSettings queries `settingsGet` and extracts ONLY non-sensitive integer concurrency and
+// global speed-limit fields (introduced in Sift v2.8.0), discarding all proxy/cookie/API-key fields.
+func (c *Client) SafeSettings(ctx context.Context) (EngineSettings, bool, *output.CLIError) {
+	var raw struct {
+		MaxConcurrent  int `json:"max_concurrent"`
+		SpeedLimitKBPS int `json:"speed_limit_kbps"`
+	}
+	if err := c.CallRPC(ctx, "settingsGet", map[string]any{}, &raw); err != nil {
+		if err.Code == "ENGINE_ERROR" {
+			return EngineSettings{}, false, nil
+		}
+		return EngineSettings{}, false, err
+	}
+	if raw.MaxConcurrent <= 0 && raw.SpeedLimitKBPS <= 0 {
+		return EngineSettings{}, false, nil
+	}
+	if raw.SpeedLimitKBPS < 0 {
+		raw.SpeedLimitKBPS = 0
+	}
+	return EngineSettings{
+		MaxConcurrent:  raw.MaxConcurrent,
+		SpeedLimitKBPS: raw.SpeedLimitKBPS,
+	}, true, nil
 }
 
 // DetectLinks classifies URLs in text purely locally via engine's detectLinks RPC (no webpage fetch).

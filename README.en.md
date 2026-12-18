@@ -20,12 +20,12 @@ Sift Engine (kaii9/sift)            ← Existing engine: parsing, downloading, c
 
 | Component | Requirement | Notes |
 | --- | --- | --- |
-| `sift-cli` | `0.2.0` | JSON contract `schemaVersion: 1` (backward compatible with 0.1.0) |
-| `sift-engine` | `>= 2.7.0` (with local HTTP API) | Requires `POST /api/rpc`, `GET /api/events`, section subtitle alignment, and subtitle cue indexing |
+| `sift-cli` | `0.3.0` | JSON contract `schemaVersion: 1` (backward compatible with 0.1.0 / 0.2.0) |
+| `sift-engine` | `>= 2.7.0` (recommended: **[v2.8.0](https://github.com/kaii9/sift/releases/tag/v2.8.0)**) | Requires `POST /api/rpc`, `GET /api/events`, section subtitle alignment, and subtitle cue indexing; v2.8.0 adds parse cache speedup, Tailscale companion loopback listener, multi-conn native streams, and global speed limit |
 | Go Toolchain | `Go 1.25+` | Pure Go standard library, zero external modules, `CGO_ENABLED=0` |
-| Platforms | macOS Apple Silicon (`darwin/arm64`), Windows x64 (`windows/amd64`) | See [RELEASE.md](./RELEASE.md) for runtime-verified vs cross-compiled status |
+| Platforms | macOS (`arm64` / `amd64`), Windows (`amd64` / `arm64`), Linux (`amd64` / `arm64`) | See [RELEASE.md](./RELEASE.md) for runtime-verified vs CI-verified vs cross-compiled status |
 
-> **Engine build note**: `kaii9/sift@main` (`dff5ce4` and newer) includes the local HTTP RPC/SSE API, clipped subtitle time-alignment, subtitle full-text search indexing, and P1 capability endpoints (`capabilities`, `clientRequestId`, read-only/isolated `parse`). Make sure local/remote HTTP access is enabled in Sift desktop or headless `sift-engine`.
+> **Engine release note**: [Sift v2.8.0](https://github.com/kaii9/sift/releases/tag/v2.8.0) is officially published for macOS, Windows, and Linux (desktop & headless) with full HTTP RPC/SSE, automatic companion `127.0.0.1` loopback listener in Tailscale mode, parse cache, clipped subtitle alignment, subtitle full-text search, and global speed limit. Enable **Settings → Network & Remote** in Sift desktop or run the headless server.
 
 ## Installation
 
@@ -45,16 +45,16 @@ Place the binary on your `PATH`:
 
 ```bash
 ./scripts/build-release.sh
-# Produces darwin/arm64 tar.gz, windows/amd64 zip, and SHA256SUMS.txt under dist/v0.2.0/
+# Produces all 6 platform archives (darwin/windows/linux x arm64/amd64) and SHA256SUMS.txt under dist/v0.3.0/
 ```
 
 ## Local Configuration & Security
 
 `sift-cli` connects **exclusively to `127.0.0.1`**, refuses HTTP redirects, and bypasses proxy environment variables for loopback traffic. Passing tokens via CLI flags (`--token`) is explicitly rejected to avoid leaking secrets in process lists.
 
-1. Start Sift desktop with local/remote HTTP access enabled in **Settings → Network & Remote** (you can click **Copy CLI Config** directly), or launch `sift-engine` in headless mode:
+1. Start Sift v2.8.0 desktop with access enabled in **Settings → Network & Remote** (all 4 modes—Tailscale, LAN, Cloudflare Tunnel, and Localhost—automatically listen on `127.0.0.1`; click **Copy CLI Config** directly), or launch the Linux headless server:
    ```bash
-   sift-engine --headless --http 127.0.0.1:8787 --token "<your-local-token>"
+   SIFT_WEB_TOKEN="<your-local-token>" ./start.sh -http 127.0.0.1:8787
    ```
 2. Create a restricted-permission config file (recommended):
    - **macOS**: `~/Library/Application Support/sift-cli/config.json` (fallback: `~/.config/sift-cli/config.json`)
@@ -89,7 +89,7 @@ Global flags (accepted before or after subcommands and positional arguments):
 - `-h, --help`: Show help
 
 ### `sift-cli doctor`
-Read-only health, auth, and protocol check via `ping`.
+Read-only health, auth, capability (`capabilities`), and safe engine runtime settings check (`engineSettings.maxConcurrent`, `speedLimitKbps`—never reads or exposes proxy/cookie/API-key secrets).
 ```bash
 sift-cli doctor --json
 ```
@@ -107,7 +107,8 @@ sift-cli inspect --probe --json -- 'https://example.com/video'
 Subscribes to SSE `/api/events` first, invokes `parse`, matches strictly by `jobId`, selects a video option, and submits a single media task (returning `taskId` immediately). Cloud upload and danmaku burn-in are explicitly disabled.
 
 Flags:
-- `-q, --quality <cap>`: Max resolution cap (`1080p`, `720p`, `480p`, `2k`, `4k`, etc.). Chooses the highest **known** resolution `<= cap`; fails with `QUALITY_UNAVAILABLE` (exit `4`) if unsatisfied. Omit to use the engine's preferred video option.
+- `-q, --quality <cap>`: Max resolution cap (`1080p`, `720p`, `480p`, `2k`, `4k`, etc.). Chooses the highest **known** resolution `<= cap`; fails with `QUALITY_UNAVAILABLE` (exit `4`) if unsatisfied. Omit to use the engine's preferred video option. Cannot be combined with `--audio`.
+- `--audio` / `--audio-format <best|mp3|aac|opus>`: Download audio-only track (`--audio-format` implies `--audio`; supports original track or `mp3` conversion via bundled FFmpeg).
 - `--subtitle`: Request best-effort subtitle download (automatically trimmed and time-shifted for clips; primary video is preserved with a warning if subtitles are unavailable).
 - `-o, --output <dir>`: Custom output directory.
 - `--start <sec>` and `--end <sec>`: Paired finite timestamps (`0 <= start < end`, bounded by known duration). Uses `--precise` keyframe cutting by default.
@@ -118,16 +119,24 @@ Flags:
 
 ```bash
 sift-cli download --json --quality 1080p --subtitle --output ./clips -- 'https://example.com/video'
+sift-cli download --json --audio-format mp3 --output ./audio -- 'https://example.com/video'
 sift-cli download --json --start 6 --end 10 --subtitle --output ./clips -- 'https://example.com/video'
 ```
 
 > **Duplicate-submission safety**: If the connection drops, times out, or returns an unreadable response after sending `download`, `sift-cli` NEVER auto-retries; it exits `5` with `SUBMISSION_UNKNOWN` (`retryable: false`) so you or the agent can inspect `sift-cli tasks --json` first.
 
-### `sift-cli tasks [TASK_ID]`
-Lists media queue tasks or fetches a single task by ID (`vid-42` or `42`) with disk existence verification for the primary file and attachments (`subtitlesDelivered`).
+### `sift-cli tasks [flags] [TASK_ID]`
+Lists media queue tasks or fetches a single task by ID (`vid-42` or `42`) with disk existence verification for the primary file and attachments (`subtitlesDelivered`, `subtitleStatus`).
+
+Built-in wait flags (require `TASK_ID`):
+- `--wait`: Poll until the task reaches a terminal state (`done`, `exists`, `failed`, or `canceled`) or `--wait-timeout` expires.
+- `--poll-interval <dur>`: Poll interval (default `2s`, range `100ms`–`30s`).
+- `--wait-timeout <dur>`: Maximum wait duration (default `10m`); on timeout, exits `0` (`ok: true`) with current live status and a `WAIT_TIMEOUT` warning.
+
 ```bash
 sift-cli tasks --json
 sift-cli tasks --json vid-42
+sift-cli tasks --wait --wait-timeout 60s --json vid-42
 ```
 
 ### `sift-cli search [flags] <TEXT>`
