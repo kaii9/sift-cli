@@ -1,6 +1,6 @@
 # Sift CLI (`sift-cli`)
 
-[中文文档](./README.md) · JSON Contract [contracts/v1/contract.md](./contracts/v1/contract.md) · Release Report [RELEASE.md](./RELEASE.md)
+[中文](./README.md) · **English** · JSON Contract [contracts/v1/contract.md](./contracts/v1/contract.md) · Release Report [RELEASE.md](./RELEASE.md)
 
 `sift-cli` is a standalone, zero-dependency Go CLI bridge for the local [Sift (析流)](https://github.com/kaii9/sift) download engine. It powers [Sift Skill (`kaii9/sift-skill`)](https://github.com/kaii9/sift-skill) so AI agents (Codex, Claude Code, Antigravity, and other Agent Skills clients) can inspect links, download authorized single-webpage videos or precise time-range clips with aligned subtitles, track tasks, and search the local Sift library—all locally with no cloud server or extra LLM API keys.
 
@@ -29,6 +29,10 @@ Sift Engine (kaii9/sift)            ← Existing engine: parsing, downloading, c
 
 ## Installation
 
+### Download prebuilt binary (recommended)
+
+Download the matching archive (`darwin` / `windows` / `linux`, `arm64` / `amd64`) and `SHA256SUMS.txt` from [GitHub Releases](https://github.com/kaii9/sift-cli/releases/latest), extract it, and place `sift-cli` (or `sift-cli.exe`) on your `PATH`.
+
 ### Build from source
 
 ```bash
@@ -38,10 +42,10 @@ go build -trimpath -o sift-cli ./cmd/sift-cli
 ```
 
 Place the binary on your `PATH`:
-- **macOS**: `install -m 0755 sift-cli /usr/local/bin/sift-cli` (or `~/.local/bin/sift-cli`)
+- **macOS / Linux**: `install -m 0755 sift-cli /usr/local/bin/sift-cli` (or `~/.local/bin/sift-cli`)
 - **Windows (PowerShell)**: Copy `sift-cli.exe` to a directory on `PATH` (for example, `%LOCALAPPDATA%\Programs\sift-cli\sift-cli.exe`).
 
-### Build release archives
+### Build all release archives locally
 
 ```bash
 ./scripts/build-release.sh

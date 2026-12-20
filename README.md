@@ -1,6 +1,6 @@
 # Sift CLI (`sift-cli`)
 
-[English](./README.en.md) · 协议契约 [contracts/v1/contract.md](./contracts/v1/contract.md) · 验收记录 [RELEASE.md](./RELEASE.md)
+**中文** · [English](./README.en.md) · 协议契约 [contracts/v1/contract.md](./contracts/v1/contract.md) · 验收记录 [RELEASE.md](./RELEASE.md)
 
 `sift-cli` 是面向 [Sift（析流）](https://github.com/kaii9/sift) 本机下载引擎的纯 Go、零第三方依赖跨平台命令行工具，同时作为 [Sift Skill (`kaii9/sift-skill`)](https://github.com/kaii9/sift-skill) 与 AI Agent（Codex、Claude Code、Antigravity 等）操作本机 Sift 引擎的稳定协议桥接层。
 
@@ -27,11 +27,15 @@ Sift Engine (kaii9/sift)            ← 复用既有引擎：解析、下载、�
 | Go 构建环境 | `Go 1.25+` | 纯标准库，零外部依赖，`CGO_ENABLED=0` |
 | 支持平台 | macOS (`arm64` / `amd64`)、Windows (`amd64` / `arm64`)、Linux (`amd64` / `arm64`) | 详见 [RELEASE.md](./RELEASE.md) 中的实机验收、CI 验证与交叉编译标注 |
 
-> **兼容性说明**：[Sift v2.8.0](https://github.com/kaii9/sift/releases/tag/v2.8.0) 已正式发布全平台桌面端与 Linux 无头服务端包，包含本机 HTTP RPC/SSE、Tailscale 模式下自动伴随 `127.0.0.1` 回环监听、解析缓存、片段字幕对齐、字幕全文检索与全局限速。使用前请开启 Sift 桌面端的「设置 → 网络与手机访问」或启动无头引擎。
+> **兼容性说明**：[Sift v2.8.0](https://github.com/kaii9/sift/releases/tag/v2.8.0) 已正式发布全平台桌面端与 Linux 无头服务端包，包含本机 HTTP RPC/SSE、Tailscale 模式下自动伴随 `127.0.0.1` 回环监听、解析缓存、片段字幕对齐、字幕全文检索与全局限速。使用前请开启 Sift 桌面端的「偏好设置 → 网络与手机访问」或启动无头引擎。
 
 ## 安装
 
-### 方式一：从源码构建
+### 方式一：下载预编译发布包（推荐）
+
+前往 [GitHub Releases](https://github.com/kaii9/sift-cli/releases/latest) 下载对应平台归档（支持 macOS / Windows / Linux 的 `arm64` 与 `amd64`）及 `SHA256SUMS.txt` 校验文件，解压后将 `sift-cli`（或 `sift-cli.exe`）放入 `PATH`。
+
+### 方式二：从源码构建
 
 ```bash
 git clone https://github.com/kaii9/sift-cli.git
@@ -40,23 +44,21 @@ go build -trimpath -o sift-cli ./cmd/sift-cli
 ```
 
 安装到 `PATH`：
-- **macOS**：`install -m 0755 sift-cli /usr/local/bin/sift-cli`（或 `~/.local/bin/sift-cli`）
+- **macOS / Linux**：`install -m 0755 sift-cli /usr/local/bin/sift-cli`（或 `~/.local/bin/sift-cli`）
 - **Windows (PowerShell)**：将 `sift-cli.exe` 复制到已加入 `PATH` 的目录（如 `%LOCALAPPDATA%\Programs\sift-cli\sift-cli.exe`）。
 
-### 方式二：使用发布包脚本打包
+### 方式三：本地打包全部平台归档
 
 ```bash
 ./scripts/build-release.sh
 # 生成 dist/v0.3.0/ 下的 6 平台归档（darwin/windows/linux × arm64/amd64）与 SHA256SUMS.txt
 ```
 
-解压后将 `sift-cli`（或 `sift-cli.exe`）放入 `PATH`。
-
 ## 配置本机连接与令牌
 
 `sift-cli` **仅连接 `127.0.0.1`**，禁止 HTTP 重定向，且绕过环境变量代理。令牌**禁止**通过命令行参数（`--token`）传入，避免泄露到进程列表。
 
-1. 启动 Sift v2.8.0 桌面端并在「设置 → 网络与手机访问」开启访问（**Tailscale / 局域网 / Cloudflare 隧道 / 仅本机** 4 种模式均自动提供本机 `127.0.0.1` 回环监听，可直接点击「复制 CLI 配置」生成 JSON），或以无头服务端启动：
+1. 启动 Sift v2.8.0 桌面端并在「偏好设置 → 网络与手机访问」开启访问（**Tailscale / 局域网 / Cloudflare 隧道 / 仅本机** 4 种模式均自动提供本机 `127.0.0.1` 回环监听，可直接点击「复制 CLI 配置」生成 JSON），或以无头服务端启动：
    ```bash
    # Linux 无头服务端包（解压 Sift-2.8.0-linux-*-headless.tar.gz 后）：
    SIFT_WEB_TOKEN="<your-local-token>" ./start.sh -http 127.0.0.1:8787
