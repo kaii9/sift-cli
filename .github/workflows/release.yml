@@ -83,7 +83,7 @@ jobs:
           cat > release-notes.md << EOF
           # Sift CLI ${TAG}
 
-          Standalone, zero-dependency Go CLI bridge for [Sift (析流) v2.8.0+](https://github.com/kaii9/sift/releases/latest) and [Sift Agent Skill](https://github.com/kaii9/sift-skill) (JSON contract \`schemaVersion: 1\`).
+          Standalone, zero-dependency Go CLI bridge for [Sift (析流) v2.8.0+](https://github.com/kaii9/sift-download-every-link/releases/latest) and [Sift Agent Skill](https://github.com/kaii9/sift-skill) (JSON contract \`schemaVersion: 1\`).
 
           ## Highlights
           - Verified against Sift Engine **v2.8.0** (parse cache, multi-connection native streams, concurrent subtitle/danmaku post-processing, Tailscale companion \`127.0.0.1\` loopback listener, and global speed limit).

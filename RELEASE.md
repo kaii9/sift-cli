@@ -6,8 +6,8 @@ READY
 - **Repository**: [`kaii9/sift-cli`](https://github.com/kaii9/sift-cli) (public, MIT License)
 - **Published Release**: [`v0.3.0`](https://github.com/kaii9/sift-cli/releases/tag/v0.3.0) (6 platform archives + `SHA256SUMS.txt`)
 - **CLI Version**: `0.3.0` (`schemaVersion: 1`, pure Go `1.25.4`, zero external dependencies, `CGO_ENABLED=0`)
-- **Minimum / Recommended Sift Engine**: `>= 2.7.0` / **`2.8.0`** ([`kaii9/sift@v2.8.0`](https://github.com/kaii9/sift/releases/tag/v2.8.0), commit `3c575d8`)
-- **Tested Sift Engine Build**: `kaii9/sift` **`2.8.0`** (`3c575d8`, freshly built `link-downloader/pan/bin/sift-engine`) with full P1 + v2.8.0 capabilities (`capabilities`, `clientRequestId`, read-only & isolated `parse`, `resolutionKnown`, `subtitleStatus`, 3-min sanitized parse cache, multi-conn native streams, concurrent subtitle/danmaku post-processing, Tailscale companion `127.0.0.1` loopback listener, and global `speed_limit_kbps`).
+- **Minimum / Recommended Sift Engine**: `>= 2.7.0` / **`2.8.0`** ([`kaii9/sift-download-every-link@v2.8.0`](https://github.com/kaii9/sift-download-every-link/releases/tag/v2.8.0), commit `3c575d8`)
+- **Tested Sift Engine Build**: `kaii9/sift-download-every-link` **`2.8.0`** (`3c575d8`, freshly built `link-downloader/pan/bin/sift-engine`) with full P1 + v2.8.0 capabilities (`capabilities`, `clientRequestId`, read-only & isolated `parse`, `resolutionKnown`, `subtitleStatus`, 3-min sanitized parse cache, multi-conn native streams, concurrent subtitle/danmaku post-processing, Tailscale companion `127.0.0.1` loopback listener, and global `speed_limit_kbps`).
   - No code from `link-downloader` was copied into `sift-cli`.
 - **Paired Skill**: `kaii9/sift-skill` v0.2.0 (`skills/sift/SKILL.md`, contract v1)
 

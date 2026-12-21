@@ -2,7 +2,7 @@
 
 [中文](./README.md) · **English** · JSON Contract [contracts/v1/contract.md](./contracts/v1/contract.md) · Release Report [RELEASE.md](./RELEASE.md)
 
-`sift-cli` is a standalone, zero-dependency Go CLI bridge for the local [Sift (析流)](https://github.com/kaii9/sift) download engine. It powers [Sift Skill (`kaii9/sift-skill`)](https://github.com/kaii9/sift-skill) so AI agents (Codex, Claude Code, Antigravity, and other Agent Skills clients) can inspect links, download authorized single-webpage videos or precise time-range clips with aligned subtitles, track tasks, and search the local Sift library—all locally with no cloud server or extra LLM API keys.
+`sift-cli` is a standalone, zero-dependency Go CLI bridge for the local [Sift (析流)](https://github.com/kaii9/sift-download-every-link) download engine. It powers [Sift Skill (`kaii9/sift-skill`)](https://github.com/kaii9/sift-skill) so AI agents (Codex, Claude Code, Antigravity, and other Agent Skills clients) can inspect links, download authorized single-webpage videos or precise time-range clips with aligned subtitles, track tasks, and search the local Sift library—all locally with no cloud server or extra LLM API keys.
 
 ## Architecture
 
@@ -11,9 +11,9 @@ AI Agent (Codex / Claude Code / Antigravity)
     ↓
 Sift Skill (kaii9/sift-skill)
     ↓  sift-cli --json
-Sift CLI (kaii9/sift-cli)           ← Argument validation, local auth, HTTP RPC/SSE, JSON contract v1
+Sift CLI (kaii9/sift-cli)                     ← Argument validation, local auth, HTTP RPC/SSE, JSON contract v1
     ↓  http://127.0.0.1:<port> (Bearer Token, redirects blocked, proxy bypassed)
-Sift Engine (kaii9/sift)            ← Existing engine: parsing, downloading, clipping, subtitle alignment, SQLite library
+Sift Engine (kaii9/sift-download-every-link)  ← Existing engine: parsing, downloading, clipping, subtitle alignment, SQLite library
 ```
 
 ## Compatibility
@@ -21,11 +21,11 @@ Sift Engine (kaii9/sift)            ← Existing engine: parsing, downloading, c
 | Component | Requirement | Notes |
 | --- | --- | --- |
 | `sift-cli` | `0.3.0` | JSON contract `schemaVersion: 1` (backward compatible with 0.1.0 / 0.2.0) |
-| `sift-engine` | `>= 2.7.0` (recommended: **[v2.8.0](https://github.com/kaii9/sift/releases/tag/v2.8.0)**) | Requires `POST /api/rpc`, `GET /api/events`, section subtitle alignment, and subtitle cue indexing; v2.8.0 adds parse cache speedup, Tailscale companion loopback listener, multi-conn native streams, and global speed limit |
+| `sift-engine` | `>= 2.7.0` (recommended: **[v2.8.0](https://github.com/kaii9/sift-download-every-link/releases/tag/v2.8.0)**) | Requires `POST /api/rpc`, `GET /api/events`, section subtitle alignment, and subtitle cue indexing; v2.8.0 adds parse cache speedup, Tailscale companion loopback listener, multi-conn native streams, and global speed limit |
 | Go Toolchain | `Go 1.25+` | Pure Go standard library, zero external modules, `CGO_ENABLED=0` |
 | Platforms | macOS (`arm64` / `amd64`), Windows (`amd64` / `arm64`), Linux (`amd64` / `arm64`) | See [RELEASE.md](./RELEASE.md) for runtime-verified vs CI-verified vs cross-compiled status |
 
-> **Engine release note**: [Sift v2.8.0](https://github.com/kaii9/sift/releases/tag/v2.8.0) is officially published for macOS, Windows, and Linux (desktop & headless) with full HTTP RPC/SSE, automatic companion `127.0.0.1` loopback listener in Tailscale mode, parse cache, clipped subtitle alignment, subtitle full-text search, and global speed limit. Enable **Settings → Network & Remote** in Sift desktop or run the headless server.
+> **Engine release note**: [Sift v2.8.0](https://github.com/kaii9/sift-download-every-link/releases/tag/v2.8.0) is officially published for macOS, Windows, and Linux (desktop & headless) with full HTTP RPC/SSE, automatic companion `127.0.0.1` loopback listener in Tailscale mode, parse cache, clipped subtitle alignment, subtitle full-text search, and global speed limit. Enable **Settings → Network & Remote** in Sift desktop or run the headless server.
 
 ## Installation
 

@@ -2,7 +2,7 @@
 
 **中文** · [English](./README.en.md) · 协议契约 [contracts/v1/contract.md](./contracts/v1/contract.md) · 验收记录 [RELEASE.md](./RELEASE.md)
 
-`sift-cli` 是面向 [Sift（析流）](https://github.com/kaii9/sift) 本机下载引擎的纯 Go、零第三方依赖跨平台命令行工具，同时作为 [Sift Skill (`kaii9/sift-skill`)](https://github.com/kaii9/sift-skill) 与 AI Agent（Codex、Claude Code、Antigravity 等）操作本机 Sift 引擎的稳定协议桥接层。
+`sift-cli` 是面向 [Sift（析流）](https://github.com/kaii9/sift-download-every-link) 本机下载引擎的纯 Go、零第三方依赖跨平台命令行工具，同时作为 [Sift Skill (`kaii9/sift-skill`)](https://github.com/kaii9/sift-skill) 与 AI Agent（Codex、Claude Code、Antigravity 等）操作本机 Sift 引擎的稳定协议桥接层。
 
 所有下载、剪辑、字幕校时、归档与检索均在用户本机 Sift Engine 中完成，无需云服务器，无需额外购买大模型 API。
 
@@ -13,9 +13,9 @@ AI Agent (Codex / Claude Code / Antigravity)
     ↓
 Sift Skill (kaii9/sift-skill)
     ↓  sift-cli --json
-Sift CLI (kaii9/sift-cli)           ← 本仓库：参数校验、本机鉴权、HTTP RPC/SSE、结构化协议
+Sift CLI (kaii9/sift-cli)                     ← 本仓库：参数校验、本机鉴权、HTTP RPC/SSE、结构化协议
     ↓  http://127.0.0.1:<port> (Bearer Token, 禁止重定向, 绕过代理)
-Sift Engine (kaii9/sift)            ← 复用既有引擎：解析、下载、剪辑、字幕校时、SQLite 资料库
+Sift Engine (kaii9/sift-download-every-link)  ← 复用既有引擎：解析、下载、剪辑、字幕校时、SQLite 资料库
 ```
 
 ## 版本与兼容性
@@ -23,11 +23,11 @@ Sift Engine (kaii9/sift)            ← 复用既有引擎：解析、下载、�
 | 组件 | 要求 | 说明 |
 | --- | --- | --- |
 | `sift-cli` | `0.3.0` | JSON 输出协议 `schemaVersion: 1`（向后兼容 0.1.0 / 0.2.0） |
-| `sift-engine` | `>= 2.7.0`（推荐 **[v2.8.0](https://github.com/kaii9/sift/releases/tag/v2.8.0)**） | 需包含 `POST /api/rpc`、`GET /api/events`、片段字幕对齐与字幕全文索引；v2.8.0 额外提供解析缓存加速、Tailscale 伴随回环监听、多线程原生流与全局限速状态 |
+| `sift-engine` | `>= 2.7.0`（推荐 **[v2.8.0](https://github.com/kaii9/sift-download-every-link/releases/tag/v2.8.0)**） | 需包含 `POST /api/rpc`、`GET /api/events`、片段字幕对齐与字幕全文索引；v2.8.0 额外提供解析缓存加速、Tailscale 伴随回环监听、多线程原生流与全局限速状态 |
 | Go 构建环境 | `Go 1.25+` | 纯标准库，零外部依赖，`CGO_ENABLED=0` |
 | 支持平台 | macOS (`arm64` / `amd64`)、Windows (`amd64` / `arm64`)、Linux (`amd64` / `arm64`) | 详见 [RELEASE.md](./RELEASE.md) 中的实机验收、CI 验证与交叉编译标注 |
 
-> **兼容性说明**：[Sift v2.8.0](https://github.com/kaii9/sift/releases/tag/v2.8.0) 已正式发布全平台桌面端与 Linux 无头服务端包，包含本机 HTTP RPC/SSE、Tailscale 模式下自动伴随 `127.0.0.1` 回环监听、解析缓存、片段字幕对齐、字幕全文检索与全局限速。使用前请开启 Sift 桌面端的「偏好设置 → 网络与手机访问」或启动无头引擎。
+> **兼容性说明**：[Sift v2.8.0](https://github.com/kaii9/sift-download-every-link/releases/tag/v2.8.0) 已正式发布全平台桌面端与 Linux 无头服务端包，包含本机 HTTP RPC/SSE、Tailscale 模式下自动伴随 `127.0.0.1` 回环监听、解析缓存、片段字幕对齐、字幕全文检索与全局限速。使用前请开启 Sift 桌面端的「偏好设置 → 网络与手机访问」或启动无头引擎。
 
 ## 安装
 
