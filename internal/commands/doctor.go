@@ -12,6 +12,17 @@ import (
 	"github.com/kaii9/sift-cli/internal/version"
 )
 
+// DoctorCloudSummary exposes non-PII cloud sync readiness in `sift-cli doctor --json` (Sift v2.8.2+).
+type DoctorCloudSummary struct {
+	Enabled           bool     `json:"enabled"`
+	KeepLocal         bool     `json:"keepLocal"`
+	Ready             bool     `json:"ready"`
+	SupportsDir       bool     `json:"supportsDir"`
+	SelectedProviders []string `json:"selectedProviders"`
+	ReadyProviders    []string `json:"readyProviders"`
+	ActiveJobs        int      `json:"activeJobs"`
+}
+
 // DoctorData is the structured JSON payload for `sift-cli doctor --json`.
 type DoctorData struct {
 	ClientVersion   string                     `json:"clientVersion"`
@@ -23,6 +34,7 @@ type DoctorData struct {
 	TokenSource     string                     `json:"tokenSource"`
 	Capabilities    *engine.EngineCapabilities `json:"capabilities,omitempty"`
 	EngineSettings  *engine.EngineSettings     `json:"engineSettings,omitempty"`
+	Cloud           *DoctorCloudSummary        `json:"cloud,omitempty"`
 }
 
 func (a *App) runDoctor(ctx context.Context, rawArgs []string) int {
@@ -62,6 +74,24 @@ func (a *App) runDoctor(ctx context.Context, rawArgs []string) int {
 	if st, ok, serr := client.SafeSettings(ctx); serr == nil && ok {
 		settingsPtr = &st
 	}
+	var cloudPtr *DoctorCloudSummary
+	if cs, ok, clErr := client.CloudStatus(ctx); clErr == nil && ok {
+		activeJobs := 0
+		for _, j := range cs.Jobs {
+			if j.Status == "queued" || j.Status == "running" {
+				activeJobs++
+			}
+		}
+		cloudPtr = &DoctorCloudSummary{
+			Enabled:           cs.Enabled,
+			KeepLocal:         cs.KeepLocal,
+			Ready:             cs.Ready,
+			SupportsDir:       cs.SupportsDir,
+			SelectedProviders: cs.SelectedProviders,
+			ReadyProviders:    cs.ReadyProviders,
+			ActiveJobs:        activeJobs,
+		}
+	}
 
 	data := DoctorData{
 		ClientVersion:   version.ClientVersion,
@@ -73,6 +103,7 @@ func (a *App) runDoctor(ctx context.Context, rawArgs []string) int {
 		TokenSource:     cfg.TokenSource,
 		Capabilities:    capsPtr,
 		EngineSettings:  settingsPtr,
+		Cloud:           cloudPtr,
 	}
 
 	if parsed.Global.JSON {
@@ -88,7 +119,18 @@ func (a *App) runDoctor(ctx context.Context, rawArgs []string) int {
 		if data.EngineSettings.SpeedLimitKBPS > 0 {
 			speedLabel = fmt.Sprintf("%d KB/s", data.EngineSettings.SpeedLimitKBPS)
 		}
-		_, _ = fmt.Fprintf(a.Stdout, "Settings: maxConcurrent=%d, speedLimit=%s\n", data.EngineSettings.MaxConcurrent, speedLabel)
+		_, _ = fmt.Fprintf(a.Stdout, "Settings: maxConcurrent=%d, speedLimit=%s", data.EngineSettings.MaxConcurrent, speedLabel)
+		if data.EngineSettings.FilenameTemplate != "" {
+			_, _ = fmt.Fprintf(a.Stdout, ", naming=%s", data.EngineSettings.FilenameTemplate)
+		}
+		if data.EngineSettings.Subfolder != "" {
+			_, _ = fmt.Fprintf(a.Stdout, ", subfolder=%s", data.EngineSettings.Subfolder)
+		}
+		_, _ = fmt.Fprintln(a.Stdout)
+	}
+	if data.Cloud != nil {
+		_, _ = fmt.Fprintf(a.Stdout, "Cloud: enabled=%v, ready=%v, readyProviders=%v, keepLocal=%v, activeJobs=%d\n",
+			data.Cloud.Enabled, data.Cloud.Ready, data.Cloud.ReadyProviders, data.Cloud.KeepLocal, data.Cloud.ActiveJobs)
 	}
 	return output.ExitOK
 }

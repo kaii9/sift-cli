@@ -26,19 +26,20 @@ type SearchSubtitleMatch struct {
 
 // SearchItem contains only the essential library record fields (omitting base64 thumbnails).
 type SearchItem struct {
-	HistoryID       int64                 `json:"historyId"`
-	Title           string                `json:"title"`
-	Platform        string                `json:"platform"`
-	SourceKey       string                `json:"sourceKey,omitempty"`
-	SourceLabel     string                `json:"sourceLabel,omitempty"`
-	ContentType     string                `json:"contentType"`
-	Quality         string                `json:"quality,omitempty"`
-	URL             string                `json:"url"`
-	Filepath        string                `json:"filepath,omitempty"`
-	PackageDir      string                `json:"packageDir,omitempty"`
-	Size            int64                 `json:"size"`
-	FileExists      bool                  `json:"fileExists"`
-	SubtitleMatches []SearchSubtitleMatch `json:"subtitleMatches"`
+	HistoryID                int64                 `json:"historyId"`
+	Title                    string                `json:"title"`
+	Platform                 string                `json:"platform"`
+	SourceKey                string                `json:"sourceKey,omitempty"`
+	SourceLabel              string                `json:"sourceLabel,omitempty"`
+	ContentType              string                `json:"contentType"`
+	Quality                  string                `json:"quality,omitempty"`
+	URL                      string                `json:"url"`
+	Filepath                 string                `json:"filepath,omitempty"`
+	PackageDir               string                `json:"packageDir,omitempty"`
+	Size                     int64                 `json:"size"`
+	FileExists               bool                  `json:"fileExists"`
+	SubtitleMatches          []SearchSubtitleMatch `json:"subtitleMatches"`
+	SubtitleMatchesTruncated bool                  `json:"subtitleMatchesTruncated,omitempty"`
 }
 
 // SearchData is the structured JSON payload for `sift-cli search --json <TEXT>`.
@@ -49,11 +50,28 @@ type SearchData struct {
 	Items          []SearchItem `json:"items"`
 }
 
+// HistorySubtitleSearchData is the structured JSON payload for `sift-cli search --history-id <ID> --json <TEXT>`.
+type HistorySubtitleSearchData struct {
+	Query           string                `json:"query"`
+	HistoryID       int64                 `json:"historyId"`
+	Count           int                   `json:"count"`
+	SubtitleSearch  string                `json:"subtitleSearch"`
+	Truncated       bool                  `json:"truncated"`
+	SubtitleMatches []SearchSubtitleMatch `json:"subtitleMatches"`
+}
+
+const (
+	historyListSubtitleCap   = 5
+	historyDetailSubtitleCap = 100
+)
+
 func (a *App) runSearch(ctx context.Context, rawArgs []string) int {
 	specs := []flagSpec{
 		{Name: "limit", TakesVal: true},
 		{Name: "content-type", TakesVal: true},
 		{Name: "source", TakesVal: true},
+		{Name: "history-id", TakesVal: true},
+		{Name: "all-subtitles", TakesVal: false},
 	}
 	parsed, perr := parseCommandArgs(rawArgs, specs)
 	if perr != nil {
@@ -80,6 +98,28 @@ func (a *App) runSearch(ctx context.Context, rawArgs []string) int {
 			output.ExitInvalidArgs,
 			false,
 		))
+	}
+
+	var historyID int64
+	if parsed.SetFlags["history-id"] {
+		id, err := strconv.ParseInt(strings.TrimSpace(parsed.Values["history-id"]), 10, 64)
+		if err != nil || id <= 0 {
+			return a.fail(parsed.Global.JSON, output.NewError(
+				"INVALID_ARGUMENT",
+				fmt.Sprintf("invalid --history-id %q: must be a positive integer", parsed.Values["history-id"]),
+				output.ExitInvalidArgs,
+				false,
+			))
+		}
+		if parsed.SetFlags["limit"] || parsed.SetFlags["content-type"] || parsed.SetFlags["source"] || parsed.SetFlags["all-subtitles"] {
+			return a.fail(parsed.Global.JSON, output.NewError(
+				"INVALID_ARGUMENT",
+				"--history-id cannot be combined with --limit, --content-type, --source, or --all-subtitles",
+				output.ExitInvalidArgs,
+				false,
+			))
+		}
+		historyID = id
 	}
 
 	limit := 20
@@ -117,6 +157,12 @@ func (a *App) runSearch(ctx context.Context, rawArgs []string) int {
 	}
 	client := a.newClient(cfg, parsed.Global.Timeout)
 
+	if historyID > 0 {
+		return a.runHistorySubtitleSearch(ctx, client, cfg.Token, historyID, queryText, parsed.Global.JSON)
+	}
+
+	allSubtitles := parsed.Bools["all-subtitles"]
+
 	rows, rerr := client.HistoryList(ctx, engine.HistoryQuery{
 		Search:      queryText,
 		Limit:       limit,
@@ -129,6 +175,10 @@ func (a *App) runSearch(ctx context.Context, rawArgs []string) int {
 
 	items := make([]SearchItem, 0, len(rows))
 	hasAnySubtitleMatch := false
+	expandSupported := true
+	var warnings []output.Warning
+	warnedExpandUnsupported := false
+
 	for _, r := range rows {
 		fileExists := false
 		if r.Filepath != "" && r.Exists {
@@ -137,48 +187,58 @@ func (a *App) runSearch(ctx context.Context, rawArgs []string) int {
 			}
 		}
 
-		subMatches := make([]SearchSubtitleMatch, 0, len(r.SubtitleMatches))
-		for _, sm := range r.SubtitleMatches {
-			hasAnySubtitleMatch = true
-			subExists := false
-			if sm.Filepath != "" {
-				if st, err := os.Stat(sm.Filepath); err == nil && !st.IsDir() {
-					subExists = true
+		rawMatches := r.SubtitleMatches
+		truncated := len(rawMatches) >= historyListSubtitleCap
+		if allSubtitles && truncated && expandSupported {
+			expanded, ok, expErr := client.HistorySubtitleMatches(ctx, r.ID, queryText)
+			if expErr != nil {
+				return a.fail(parsed.Global.JSON, expErr, cfg.Token)
+			}
+			if ok {
+				if len(expanded) > 0 {
+					rawMatches = expanded
+				}
+				truncated = len(rawMatches) >= historyDetailSubtitleCap
+			} else {
+				expandSupported = false
+				if !warnedExpandUnsupported {
+					warnedExpandUnsupported = true
+					warnings = append(warnings, output.Warning{
+						Code:    "SUBTITLE_EXPAND_UNSUPPORTED",
+						Message: "connected Sift Engine does not support full per-item subtitle expansion (`historySubtitleMatches`); showing up to 5 cues per item (upgrade to Sift v2.8.1+)",
+					})
 				}
 			}
-			subMatches = append(subMatches, SearchSubtitleMatch{
-				Text:       sm.Text,
-				StartSec:   sm.StartSec,
-				StartMS:    sm.StartMS,
-				EndMS:      sm.EndMS,
-				Timecode:   sm.Timecode,
-				Lang:       sm.Lang,
-				Filepath:   sm.Filepath,
-				FileExists: subExists,
-			})
+		}
+
+		subMatches := normalizeSubtitleMatches(rawMatches)
+		if len(subMatches) > 0 {
+			hasAnySubtitleMatch = true
 		}
 
 		items = append(items, SearchItem{
-			HistoryID:       r.ID,
-			Title:           r.Title,
-			Platform:        r.Platform,
-			SourceKey:       r.SourceKey,
-			SourceLabel:     r.SourceLabel,
-			ContentType:     r.ContentType,
-			Quality:         r.Quality,
-			URL:             r.URL,
-			Filepath:        r.Filepath,
-			PackageDir:      r.PackageDir,
-			Size:            r.Size,
-			FileExists:      fileExists,
-			SubtitleMatches: subMatches,
+			HistoryID:                r.ID,
+			Title:                    r.Title,
+			Platform:                 r.Platform,
+			SourceKey:                r.SourceKey,
+			SourceLabel:              r.SourceLabel,
+			ContentType:              r.ContentType,
+			Quality:                  r.Quality,
+			URL:                      r.URL,
+			Filepath:                 r.Filepath,
+			PackageDir:               r.PackageDir,
+			Size:                     r.Size,
+			FileExists:               fileExists,
+			SubtitleMatches:          subMatches,
+			SubtitleMatchesTruncated: truncated,
 		})
 	}
 
 	subCapability := "supported"
-	var warnings []output.Warning
 	if !hasAnySubtitleMatch {
-		subCapability, warnings = detectSubtitleSearchCapability(ctx, client)
+		var capWarnings []output.Warning
+		subCapability, capWarnings = detectSubtitleSearchCapability(ctx, client)
+		warnings = append(warnings, capWarnings...)
 	}
 
 	data := SearchData{
@@ -199,11 +259,79 @@ func (a *App) runSearch(ctx context.Context, rawArgs []string) int {
 		for _, sm := range item.SubtitleMatches {
 			_, _ = fmt.Fprintf(a.Stdout, "    [%s | %d-%dms] %s\n", sm.Timecode, sm.StartMS, sm.EndMS, sm.Text)
 		}
+		if item.SubtitleMatchesTruncated {
+			_, _ = fmt.Fprintf(a.Stdout, "    (more subtitle cues may exist; run `sift-cli search --history-id %d --json -- %q`)\n", item.HistoryID, data.Query)
+		}
 	}
 	for _, warn := range warnings {
 		_, _ = fmt.Fprintf(a.Stdout, "Warning [%s]: %s\n", warn.Code, warn.Message)
 	}
 	return output.ExitOK
+}
+
+func (a *App) runHistorySubtitleSearch(
+	ctx context.Context,
+	client *engine.Client,
+	token string,
+	historyID int64,
+	queryText string,
+	asJSON bool,
+) int {
+	rawMatches, supported, rerr := client.HistorySubtitleMatches(ctx, historyID, queryText)
+	if rerr != nil {
+		return a.fail(asJSON, rerr, token)
+	}
+	if !supported {
+		return a.fail(asJSON, output.NewError(
+			"SUBTITLE_DETAIL_UNSUPPORTED",
+			"connected Sift Engine build does not support `historySubtitleMatches`; upgrade to Sift v2.8.1+ or run `sift-cli search` without --history-id",
+			output.ExitUnsupportedOrParse,
+			false,
+		), token)
+	}
+
+	subMatches := normalizeSubtitleMatches(rawMatches)
+	data := HistorySubtitleSearchData{
+		Query:           queryText,
+		HistoryID:       historyID,
+		Count:           len(subMatches),
+		SubtitleSearch:  "supported",
+		Truncated:       len(subMatches) >= historyDetailSubtitleCap,
+		SubtitleMatches: subMatches,
+	}
+	if asJSON {
+		_ = output.WriteSuccessJSON(a.Stdout, data, nil, token)
+		return output.ExitOK
+	}
+
+	_, _ = fmt.Fprintf(a.Stdout, "Subtitle search in #%d for %q: %d cue(s)\n", data.HistoryID, data.Query, data.Count)
+	for _, sm := range data.SubtitleMatches {
+		_, _ = fmt.Fprintf(a.Stdout, "  [%s | %d-%dms] (exists=%v) %s\n", sm.Timecode, sm.StartMS, sm.EndMS, sm.FileExists, sm.Text)
+	}
+	return output.ExitOK
+}
+
+func normalizeSubtitleMatches(raw []engine.SubtitleMatch) []SearchSubtitleMatch {
+	subMatches := make([]SearchSubtitleMatch, 0, len(raw))
+	for _, sm := range raw {
+		subExists := false
+		if sm.Filepath != "" {
+			if st, err := os.Stat(sm.Filepath); err == nil && !st.IsDir() {
+				subExists = true
+			}
+		}
+		subMatches = append(subMatches, SearchSubtitleMatch{
+			Text:       sm.Text,
+			StartSec:   sm.StartSec,
+			StartMS:    sm.StartMS,
+			EndMS:      sm.EndMS,
+			Timecode:   sm.Timecode,
+			Lang:       sm.Lang,
+			Filepath:   sm.Filepath,
+			FileExists: subExists,
+		})
+	}
+	return subMatches
 }
 
 // detectSubtitleSearchCapability prefers the engine's explicit `capabilities` RPC when available,
@@ -244,6 +372,8 @@ subtitle cues (returning startMs/endMs timecodes and file existence).
 
 Flags:
   --json                   Output a single structured JSON object
+  --history-id <id>        Fetch up to 100 matching subtitle cues for one library record (Sift v2.8.1+)
+  --all-subtitles          Expand 5-cue library matches up to 100 cues per item (Sift v2.8.1+)
   --limit <int>            Maximum results to return (1-500, default: 20)
   --content-type <type>    Filter by content type: all, video, audio, gallery
   --source <key>           Filter by source key (e.g. youtube, bilibili, generic)

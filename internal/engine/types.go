@@ -2,6 +2,7 @@ package engine
 
 import (
 	"context"
+	"strings"
 
 	"github.com/kaii9/sift-cli/internal/output"
 )
@@ -34,10 +35,72 @@ type EngineCapabilities struct {
 	SubtitleStatus       bool   `json:"subtitleStatus"`
 }
 
-// EngineSettings exposes non-sensitive runtime settings from Sift Engine (such as v2.8.0 global speed limit).
+// EngineSettings exposes non-sensitive runtime settings from Sift Engine (such as v2.8.0 global
+// speed limit and v2.8.1 custom naming/subfolder rules), strictly discarding all secrets and host paths.
 type EngineSettings struct {
-	MaxConcurrent  int `json:"maxConcurrent"`
-	SpeedLimitKBPS int `json:"speedLimitKbps"`
+	MaxConcurrent    int    `json:"maxConcurrent"`
+	SpeedLimitKBPS   int    `json:"speedLimitKbps"`
+	FilenameTemplate string `json:"filenameTemplate,omitempty"`
+	CustomFilename   string `json:"customFilename,omitempty"`
+	Subfolder        string `json:"subfolder,omitempty"`
+	CustomSubfolder  string `json:"customSubfolder,omitempty"`
+}
+
+// CloudProviderState exposes non-PII readiness booleans for a cloud sync target.
+type CloudProviderState struct {
+	Available bool `json:"available"`
+	Connected bool `json:"connected,omitempty"`
+	Ready     bool `json:"ready"`
+}
+
+// CloudJob mirrors non-sensitive upload job fields returned by Sift v2.8.2's CloudSyncService.
+type CloudJob struct {
+	ID         int64    `json:"id"`
+	Provider   string   `json:"provider"`
+	Title      string   `json:"title"`
+	Path       string   `json:"path"`
+	Folder     []string `json:"folder,omitempty"`
+	IsDir      bool     `json:"isDir,omitempty"`
+	Status     string   `json:"status"` // queued | running | done | failed | canceled
+	Progress   float64  `json:"progress"`
+	Done       int64    `json:"done"`
+	Size       int64    `json:"size"`
+	Speed      float64  `json:"speed"`
+	Error      string   `json:"error,omitempty"`
+	Link       string   `json:"link,omitempty"`
+	RemotePath string   `json:"remotePath,omitempty"`
+}
+
+// CloudStatus holds sanitized multi-target cloud sync status returned by `cloudStatus` RPC (v2.8.2+).
+// Personal identifiers (emails, nicknames, UIDs) and host rclone binary/config paths are strictly omitted.
+type CloudStatus struct {
+	Enabled           bool                          `json:"enabled"`
+	KeepLocal         bool                          `json:"keepLocal"`
+	ActiveProvider    string                        `json:"activeProvider,omitempty"`
+	SelectedProviders []string                      `json:"selectedProviders"`
+	ReadyProviders    []string                      `json:"readyProviders"`
+	Ready             bool                          `json:"ready"`
+	SupportsDir       bool                          `json:"supportsDir"`
+	Providers         map[string]CloudProviderState `json:"providers"`
+	Jobs              []CloudJob                    `json:"jobs"`
+}
+
+// CloudUploadRequest defines parameters sent to Sift v2.8.2's `cloudUpload` RPC.
+type CloudUploadRequest struct {
+	Path       string   `json:"path,omitempty"`
+	PackageDir string   `json:"packageDir,omitempty"`
+	Title      string   `json:"title,omitempty"`
+	Platform   string   `json:"platform,omitempty"`
+	Providers  []string `json:"providers,omitempty"`
+	KeepLocal  bool     `json:"keepLocal"`
+}
+
+// CloudUploadResult holds the job IDs created by `cloudUpload`.
+type CloudUploadResult struct {
+	JobID  int64      `json:"jobId"`
+	JobIDs []int64    `json:"jobIds"`
+	Count  int        `json:"count"`
+	Jobs   []CloudJob `json:"jobs"`
 }
 
 // QualityOption mirrors sift.QualityOption returned inside parseResult.
@@ -195,12 +258,16 @@ func (c *Client) Capabilities(ctx context.Context) (EngineCapabilities, bool, *o
 	return res, true, nil
 }
 
-// SafeSettings queries `settingsGet` and extracts ONLY non-sensitive integer concurrency and
-// global speed-limit fields (introduced in Sift v2.8.0), discarding all proxy/cookie/API-key fields.
+// SafeSettings queries `settingsGet` and extracts ONLY non-sensitive concurrency, global speed-limit,
+// and v2.8.1 naming/subfolder rule fields, strictly discarding proxy/cookie/API-key/rclone secrets.
 func (c *Client) SafeSettings(ctx context.Context) (EngineSettings, bool, *output.CLIError) {
 	var raw struct {
-		MaxConcurrent  int `json:"max_concurrent"`
-		SpeedLimitKBPS int `json:"speed_limit_kbps"`
+		MaxConcurrent    int    `json:"max_concurrent"`
+		SpeedLimitKBPS   int    `json:"speed_limit_kbps"`
+		FilenameTemplate string `json:"filename_template"`
+		CustomFilename   string `json:"custom_filename"`
+		Subfolder        string `json:"subfolder"`
+		CustomSubfolder  string `json:"custom_subfolder"`
 	}
 	if err := c.CallRPC(ctx, "settingsGet", map[string]any{}, &raw); err != nil {
 		if err.Code == "ENGINE_ERROR" {
@@ -208,16 +275,178 @@ func (c *Client) SafeSettings(ctx context.Context) (EngineSettings, bool, *outpu
 		}
 		return EngineSettings{}, false, err
 	}
-	if raw.MaxConcurrent <= 0 && raw.SpeedLimitKBPS <= 0 {
+	if raw.MaxConcurrent <= 0 && raw.SpeedLimitKBPS <= 0 && raw.FilenameTemplate == "" && raw.Subfolder == "" {
 		return EngineSettings{}, false, nil
 	}
 	if raw.SpeedLimitKBPS < 0 {
 		raw.SpeedLimitKBPS = 0
 	}
-	return EngineSettings{
-		MaxConcurrent:  raw.MaxConcurrent,
-		SpeedLimitKBPS: raw.SpeedLimitKBPS,
+	res := EngineSettings{
+		MaxConcurrent:    raw.MaxConcurrent,
+		SpeedLimitKBPS:   raw.SpeedLimitKBPS,
+		FilenameTemplate: raw.FilenameTemplate,
+		Subfolder:        raw.Subfolder,
+	}
+	if raw.FilenameTemplate == "custom" {
+		res.CustomFilename = raw.CustomFilename
+	}
+	if raw.Subfolder == "custom" {
+		res.CustomSubfolder = raw.CustomSubfolder
+	}
+	return res, true, nil
+}
+
+// CloudStatus queries Sift v2.8.2's `cloudStatus` RPC and returns strictly sanitized readiness and
+// job data (omitting emails, nicknames, UIDs, remote lists, and local rclone binary/config paths).
+// Returns (zero, false, nil) on older engines that do not implement `cloudStatus`.
+func (c *Client) CloudStatus(ctx context.Context) (CloudStatus, bool, *output.CLIError) {
+	var raw struct {
+		Enabled           bool       `json:"enabled"`
+		KeepLocal         bool       `json:"keepLocal"`
+		ActiveProvider    string     `json:"activeProvider"`
+		SelectedProviders []string   `json:"selectedProviders"`
+		ReadyProviders    []string   `json:"readyProviders"`
+		Ready             bool       `json:"ready"`
+		SupportsDir       bool       `json:"supportsDir"`
+		Jobs              []CloudJob `json:"jobs"`
+		GDrive            *struct {
+			Available bool `json:"available"`
+			Connected bool `json:"connected"`
+		} `json:"gdrive"`
+		Quark *struct {
+			Available bool `json:"available"`
+			Connected bool `json:"connected"`
+		} `json:"quark"`
+		Rclone *struct {
+			Available bool `json:"available"`
+			Ready     bool `json:"ready"`
+		} `json:"rclone"`
+	}
+	if err := c.CallRPC(ctx, "cloudStatus", map[string]any{}, &raw); err != nil {
+		if err.Code == "ENGINE_ERROR" {
+			return CloudStatus{}, false, nil
+		}
+		return CloudStatus{}, false, err
+	}
+	if raw.ActiveProvider == "" && raw.SelectedProviders == nil && raw.GDrive == nil && raw.Quark == nil && raw.Rclone == nil {
+		return CloudStatus{}, false, nil
+	}
+
+	selected := filterCanonicalCloudProviders(raw.SelectedProviders)
+	readyList := filterCanonicalCloudProviders(raw.ReadyProviders)
+	providers := make(map[string]CloudProviderState, 3)
+	if raw.GDrive != nil {
+		providers["gdrive"] = CloudProviderState{
+			Available: raw.GDrive.Available,
+			Connected: raw.GDrive.Connected,
+			Ready:     raw.GDrive.Available && raw.GDrive.Connected,
+		}
+	}
+	if raw.Quark != nil {
+		providers["quark"] = CloudProviderState{
+			Available: raw.Quark.Available,
+			Connected: raw.Quark.Connected,
+			Ready:     raw.Quark.Available && raw.Quark.Connected,
+		}
+	}
+	if raw.Rclone != nil {
+		providers["rclone"] = CloudProviderState{
+			Available: raw.Rclone.Available,
+			Ready:     raw.Rclone.Ready,
+		}
+	}
+	jobs := raw.Jobs
+	if jobs == nil {
+		jobs = []CloudJob{}
+	}
+	active := ""
+	if isCanonicalCloudProvider(raw.ActiveProvider) {
+		active = raw.ActiveProvider
+	}
+	return CloudStatus{
+		Enabled:           raw.Enabled,
+		KeepLocal:         raw.KeepLocal,
+		ActiveProvider:    active,
+		SelectedProviders: selected,
+		ReadyProviders:    readyList,
+		Ready:             raw.Ready,
+		SupportsDir:       raw.SupportsDir,
+		Providers:         providers,
+		Jobs:              jobs,
 	}, true, nil
+}
+
+func isCanonicalCloudProvider(id string) bool {
+	switch id {
+	case "gdrive", "quark", "rclone":
+		return true
+	default:
+		return false
+	}
+}
+
+func filterCanonicalCloudProviders(in []string) []string {
+	out := make([]string, 0, len(in))
+	seen := make(map[string]bool, len(in))
+	for _, id := range in {
+		if isCanonicalCloudProvider(id) && !seen[id] {
+			seen[id] = true
+			out = append(out, id)
+		}
+	}
+	return out
+}
+
+// CloudUpload submits a managed local file or package directory to Sift v2.8.2's `cloudUpload` RPC
+// without automatic retries (transport failure -> SUBMISSION_UNKNOWN).
+func (c *Client) CloudUpload(ctx context.Context, req CloudUploadRequest) (CloudUploadResult, *output.CLIError) {
+	var res CloudUploadResult
+	if err := c.CallSubmitRPC(ctx, "cloudUpload", req, &res); err != nil {
+		if err.Code == "SUBMISSION_UNKNOWN" {
+			reason, _ := err.Details["reason"].(string)
+			reason = strings.ReplaceAll(reason, "download submission", "cloud upload submission")
+			reason = strings.ReplaceAll(reason, "download request", "cloud upload request")
+			if strings.TrimSpace(reason) == "" {
+				reason = "connection interrupted or timed out after sending cloud upload request"
+			}
+			return CloudUploadResult{}, output.NewError(
+				"SUBMISSION_UNKNOWN",
+				"云端上传提交结果未知，请核对已有上传任务（运行 sift-cli cloud status --json）",
+				output.ExitSubmissionOrTaskError,
+				false,
+			).WithDetails(map[string]any{
+				"reason": reason,
+				"action": "Run `sift-cli cloud status --json` before deciding whether to retry.",
+			})
+		}
+		return CloudUploadResult{}, err
+	}
+	if res.JobIDs == nil {
+		res.JobIDs = []int64{}
+	}
+	if res.Jobs == nil {
+		res.Jobs = []CloudJob{}
+	}
+	return res, nil
+}
+
+// HistorySubtitleMatches queries Sift v2.8.1's `historySubtitleMatches` RPC for up to 100 matching
+// subtitle cues within a single library recording. Returns (nil, false, nil) on older engines.
+func (c *Client) HistorySubtitleMatches(ctx context.Context, id int64, search string) ([]SubtitleMatch, bool, *output.CLIError) {
+	var res []SubtitleMatch
+	if err := c.CallRPC(ctx, "historySubtitleMatches", map[string]any{
+		"id":     id,
+		"search": search,
+	}, &res); err != nil {
+		if err.Code == "ENGINE_ERROR" {
+			return nil, false, nil
+		}
+		return nil, false, err
+	}
+	if res == nil {
+		res = []SubtitleMatch{}
+	}
+	return res, true, nil
 }
 
 // DetectLinks classifies URLs in text purely locally via engine's detectLinks RPC (no webpage fetch).

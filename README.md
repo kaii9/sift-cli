@@ -22,12 +22,12 @@ Sift Engine (kaii9/sift-download-every-link)  ← 复用既有引擎：解析、
 
 | 组件 | 要求 | 说明 |
 | --- | --- | --- |
-| `sift-cli` | `0.3.0` | JSON 输出协议 `schemaVersion: 1`（向后兼容 0.1.0 / 0.2.0） |
-| `sift-engine` | `>= 2.7.0`（推荐 **[v2.8.0](https://github.com/kaii9/sift-download-every-link/releases/tag/v2.8.0)**） | 需包含 `POST /api/rpc`、`GET /api/events`、片段字幕对齐与字幕全文索引；v2.8.0 额外提供解析缓存加速、Tailscale 伴随回环监听、多线程原生流与全局限速状态 |
+| `sift-cli` | `0.4.0` | JSON 输出协议 `schemaVersion: 1`（向后兼容 0.1.0–0.3.0） |
+| `sift-engine` | `>= 2.7.0`（推荐 **[v2.8.1+](https://github.com/kaii9/sift-download-every-link/releases/latest)** / `2.8.2`） | 需包含 `POST /api/rpc`、`GET /api/events`、片段字幕对齐与字幕全文索引；`v2.8.1+` 新增自定义命名与单视频深度字幕检索（`historySubtitleMatches`），`v2.8.2+` 新增多目标云端归档（Google Drive / 夸克网盘 / rclone） |
 | Go 构建环境 | `Go 1.25+` | 纯标准库，零外部依赖，`CGO_ENABLED=0` |
 | 支持平台 | macOS (`arm64` / `amd64`)、Windows (`amd64` / `arm64`)、Linux (`amd64` / `arm64`) | 详见 [RELEASE.md](./RELEASE.md) 中的实机验收、CI 验证与交叉编译标注 |
 
-> **兼容性说明**：[Sift v2.8.0](https://github.com/kaii9/sift-download-every-link/releases/tag/v2.8.0) 已正式发布全平台桌面端与 Linux 无头服务端包，包含本机 HTTP RPC/SSE、Tailscale 模式下自动伴随 `127.0.0.1` 回环监听、解析缓存、片段字幕对齐、字幕全文检索与全局限速。使用前请开启 Sift 桌面端的「偏好设置 → 网络与手机访问」或启动无头引擎。
+> **兼容性说明**：[Sift 最新版](https://github.com/kaii9/sift-download-every-link/releases/latest) 提供全平台桌面端与 Linux 无头服务端包，支持本机 HTTP RPC/SSE、Tailscale 模式伴随 `127.0.0.1` 回环监听、解析缓存、自定义文件命名、单视频 100 条字幕深度检索与多目标云端归档。使用前请开启 Sift 桌面端的「偏好设置 → 网络与手机访问」或启动无头引擎。
 
 ## 安装
 
@@ -51,16 +51,16 @@ go build -trimpath -o sift-cli ./cmd/sift-cli
 
 ```bash
 ./scripts/build-release.sh
-# 生成 dist/v0.3.0/ 下的 6 平台归档（darwin/windows/linux × arm64/amd64）与 SHA256SUMS.txt
+# 生成 dist/v0.4.0/ 下的 6 平台归档（darwin/windows/linux × arm64/amd64）与 SHA256SUMS.txt
 ```
 
 ## 配置本机连接与令牌
 
 `sift-cli` **仅连接 `127.0.0.1`**，禁止 HTTP 重定向，且绕过环境变量代理。令牌**禁止**通过命令行参数（`--token`）传入，避免泄露到进程列表。
 
-1. 启动 Sift v2.8.0 桌面端并在「偏好设置 → 网络与手机访问」开启访问（**Tailscale / 局域网 / Cloudflare 隧道 / 仅本机** 4 种模式均自动提供本机 `127.0.0.1` 回环监听，可直接点击「复制 CLI 配置」生成 JSON），或以无头服务端启动：
+1. 启动 Sift 桌面端并在「偏好设置 → 网络与手机访问」开启访问（**Tailscale / 局域网 / Cloudflare 隧道 / 仅本机** 4 种模式均自动提供本机 `127.0.0.1` 回环监听，可直接点击「复制 CLI 配置」生成 JSON），或以无头服务端启动：
    ```bash
-   # Linux 无头服务端包（解压 Sift-2.8.0-linux-*-headless.tar.gz 后）：
+   # Linux 无头服务端包（解压 Sift-*-linux-*-headless.tar.gz 后）：
    SIFT_WEB_TOKEN="<your-local-token>" ./start.sh -http 127.0.0.1:8787
    ```
 2. 创建受限权限配置文件（推荐）：
@@ -96,7 +96,7 @@ go build -trimpath -o sift-cli ./cmd/sift-cli
 - `-h, --help`：查看帮助
 
 ### 1. `sift-cli doctor`
-只读检测本机引擎连接、鉴权、能力集（`capabilities`）与安全运行配置（`engineSettings.maxConcurrent` / `speedLimitKbps`，绝不读取或回显代理/Cookie/API Key）。
+只读检测本机引擎连接、鉴权、能力集（`capabilities`）、安全运行配置（`engineSettings`：并发数、全局限速与 v2.8.1 命名/子目录规则）及脱敏后的 v2.8.2 云端归档就绪摘要（`cloud`），绝不读取或回显令牌、代理、Cookie、邮箱、昵称、UID 或本机 rclone 路径。
 
 ```bash
 sift-cli doctor --json
@@ -121,7 +121,9 @@ sift-cli inspect --probe --json -- 'https://example.com/video'
 - `-q, --quality <cap>`：画质上限（如 `1080p`、`720p`、`480p`、`2k`、`4k`）。仅在**已知分辨率**中选择不超过上限的最高档，无法满足时返回 `QUALITY_UNAVAILABLE`（退出码 `4`）；未指定上限时使用引擎首选视频。不可与 `--audio` 同时使用。
 - `--audio` / `--audio-format <best|mp3|aac|opus>`：仅下载音频轨（`--audio-format` 自动启用 `--audio`，支持原轨 `best`/`aac`/`opus` 或内置 FFmpeg 转码 `mp3`）。
 - `--subtitle`：下载字幕（最佳努力；缺失字幕时保留视频主文件并附带显式警告）。
-- `-o, --output <dir>`：自定义保存目录。
+- `--cover`：同时保存视频封面缩略图（默认关闭）。
+- `--cloud-upload`：下载完成后自动归档至 Sift 已就绪的云端目标（默认关闭；在 Sift `v2.8.2+` 上先校验 `cloudStatus.ready`，未就绪时直接返回 `CLOUD_NOT_READY` 退出码 `4`）。
+- `-o, --output <dir>`：自定义保存目录（Sift `v2.8.1+` 会按命名与子目录规则在目标目录下创建归档目录和独立素材包）。
 - `--start <sec>` 与 `--end <sec>`：精确时间片段截取（必须成对、有限数值且 `0 <= start < end`，已知总时长时不得越界，默认启用 `--precise` 精确关键帧剪裁）。
 - `--precise=false`：显式切换为快速关键帧剪裁。
 - `--overwrite`：允许覆盖已有同名文件。
@@ -160,19 +162,35 @@ sift-cli tasks --wait --wait-timeout 60s --json vid-42
 - 查询到 `failed` 任务时查询本身成功（退出码 `0`，`ok: true`），调用方必须检查 `data.status`。
 
 ### 5. `sift-cli search [flags] <TEXT>`
-检索本机 Sift 资料库标题与已索引字幕原句（调用 `historyList`），返回匹配句、`startMs`、`endMs`、`timecode` 与文件存在性，并区分引擎不支持字幕索引与零命中。
+检索本机 Sift 资料库标题与已索引字幕原句（调用 `historyList`），返回匹配句、`startMs`、`endMs`、`timecode` 与文件存在性，并区分引擎不支持字幕索引与零命中。若单条视频命中超过 5 条，会在结果中标记 `subtitleMatchesTruncated: true`。
 
 参数：
+- `--all-subtitles`：对触发 5 条上限的记录自动调用 Sift `v2.8.1+` 的 `historySubtitleMatches` 展开至最多 100 条台词（旧引擎自动回退并附警告）
+- `--history-id <ID>`：直接查询指定 `historyId` 记录内的最多 100 条匹配字幕时间码（不可与 `--limit` / `--content-type` / `--source` / `--all-subtitles` 同时使用）
 - `--limit <int>`：返回条数上限（1–500，默认 `20`）
 - `--content-type <all|video|audio|gallery>`：按内容类型筛选
 - `--source <key>`：按来源筛选
 
 ```bash
 sift-cli search --json -- 'Shutter priority'
+sift-cli search --all-subtitles --json -- 'Aperture lesson'
+sift-cli search --history-id 42 --json -- 'Aperture lesson'
 ```
 
-### 6. `sift-cli version`
-打印客户端版本、协议版本与最低引擎版本。
+### 6. `sift-cli cloud <status|upload> [flags]`（需 Sift `v2.8.2+`）
+查询多目标云端归档（Google Drive、夸克网盘、rclone）就绪状态与任务进度，或将已完成的本机受管成品同步至云端。所有账号登录、OAuth 密钥与 rclone 路径配置均保留在 Sift 桌面端，CLI 输出严格剔除邮箱、昵称、UID 与本机 rclone 路径。
+
+- `sift-cli cloud status [--job-id <ID>] [--wait] [--poll-interval 2s] [--wait-timeout 10m] --json`：查看各云端目标就绪状态与上传任务，或按 `--job-id` 等待上传完成（超时返回退出码 `0` 与 `WAIT_TIMEOUT` 警告）。
+- `sift-cli cloud upload (--task <TASK_ID> | --path <PATH>) [--provider gdrive,quark,rclone] [--keep-local=true|false] --json`：提交一次云端上传任务，**默认 `keepLocal: true` 保留本地文件**；断线时返回 `SUBMISSION_UNKNOWN`（退出码 `5`）绝不自动重提。
+
+```bash
+sift-cli cloud status --json
+sift-cli cloud upload --json --task vid-42 --provider rclone
+sift-cli cloud status --wait --job-id 1 --wait-timeout 60s --json
+```
+
+### 7. `sift-cli version`
+打印客户端版本、协议版本、最低引擎版本与推荐引擎版本。
 
 ## 退出码与 JSON 协议
 

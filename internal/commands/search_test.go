@@ -170,3 +170,135 @@ func TestSearchDistinguishesZeroHitsVsUnsupportedEngine(t *testing.T) {
 		t.Fatalf("expected supported via capabilities RPC on empty library, got data=%+v warnings=%+v", d4, w4)
 	}
 }
+
+func TestSearchHistoryIDAndAllSubtitlesExpansion(t *testing.T) {
+	dir := t.TempDir()
+	videoPath := filepath.Join(dir, "talk.mp4")
+	srtPath := filepath.Join(dir, "talk.en.srt")
+	_ = os.WriteFile(videoPath, []byte("mp4"), 0o644)
+	_ = os.WriteFile(srtPath, []byte("srt"), 0o644)
+
+	fiveCues := []engine.SubtitleMatch{
+		{Text: "cue 1", StartSec: 1, StartMS: 1000, EndMS: 2000, Timecode: "00:01", Lang: "en", Filepath: srtPath},
+		{Text: "cue 2", StartSec: 2, StartMS: 2000, EndMS: 3000, Timecode: "00:02", Lang: "en", Filepath: srtPath},
+		{Text: "cue 3", StartSec: 3, StartMS: 3000, EndMS: 4000, Timecode: "00:03", Lang: "en", Filepath: srtPath},
+		{Text: "cue 4", StartSec: 4, StartMS: 4000, EndMS: 5000, Timecode: "00:04", Lang: "en", Filepath: srtPath},
+		{Text: "cue 5", StartSec: 5, StartMS: 5000, EndMS: 6000, Timecode: "00:05", Lang: "en", Filepath: srtPath},
+	}
+	sevenCues := append(append([]engine.SubtitleMatch{}, fiveCues...),
+		engine.SubtitleMatch{Text: "cue 6", StartSec: 6, StartMS: 6000, EndMS: 7000, Timecode: "00:06", Lang: "en", Filepath: srtPath},
+		engine.SubtitleMatch{Text: "cue 7", StartSec: 7, StartMS: 7000, EndMS: 8000, Timecode: "00:07", Lang: "en", Filepath: srtPath},
+	)
+
+	makeApp := func(supportDetail bool) (*App, *bytes.Buffer) {
+		var out, errBuf bytes.Buffer
+		return &App{
+			Stdout:    &out,
+			Stderr:    &errBuf,
+			LookupEnv: envLookup(map[string]string{"SIFT_TOKEN": "tok-s281", "SIFT_PORT": "18787"}),
+			Transport: testRoundTripper(func(r *http.Request) (*http.Response, error) {
+				b, _ := io.ReadAll(r.Body)
+				var req struct {
+					Method string `json:"method"`
+				}
+				_ = json.Unmarshal(b, &req)
+				switch req.Method {
+				case "historyList":
+					raw, _ := json.Marshal(map[string]any{"result": []map[string]any{{
+						"id":              42,
+						"title":           "Long Talk",
+						"platform":        "YouTube",
+						"contentType":     "video",
+						"filepath":        videoPath,
+						"exists":          true,
+						"subtitleMatches": fiveCues,
+					}}})
+					return jsonResp(http.StatusOK, string(raw)), nil
+				case "historySubtitleMatches":
+					if !supportDetail {
+						return jsonResp(http.StatusOK, `{"error":"未知的方法：historySubtitleMatches"}`), nil
+					}
+					raw, _ := json.Marshal(map[string]any{"result": sevenCues})
+					return jsonResp(http.StatusOK, string(raw)), nil
+				default:
+					return jsonResp(http.StatusOK, `{"error":"unknown method"}`), nil
+				}
+			}),
+		}, &out
+	}
+
+	// 1. Default search marks 5-cue hit as truncated
+	app1, out1 := makeApp(true)
+	if code := app1.Run(context.Background(), []string{"search", "--json", "cue"}); code != output.ExitOK {
+		t.Fatalf("expected exit 0, got %d (%s)", code, out1.String())
+	}
+	var env1 struct {
+		Ok   bool       `json:"ok"`
+		Data SearchData `json:"data"`
+	}
+	_ = json.Unmarshal(out1.Bytes(), &env1)
+	if !env1.Ok || len(env1.Data.Items) != 1 || len(env1.Data.Items[0].SubtitleMatches) != 5 || !env1.Data.Items[0].SubtitleMatchesTruncated {
+		t.Fatalf("expected 5-cue truncated hit, got %+v", env1.Data)
+	}
+
+	// 2. --all-subtitles expands to all 7 cues and clears truncated flag
+	app2, out2 := makeApp(true)
+	if code := app2.Run(context.Background(), []string{"search", "--json", "--all-subtitles", "cue"}); code != output.ExitOK {
+		t.Fatalf("expected exit 0 for --all-subtitles, got %d (%s)", code, out2.String())
+	}
+	var env2 struct {
+		Ok       bool             `json:"ok"`
+		Data     SearchData       `json:"data"`
+		Warnings []output.Warning `json:"warnings"`
+	}
+	_ = json.Unmarshal(out2.Bytes(), &env2)
+	if !env2.Ok || len(env2.Data.Items[0].SubtitleMatches) != 7 || env2.Data.Items[0].SubtitleMatchesTruncated || len(env2.Warnings) != 0 {
+		t.Fatalf("expected 7 expanded cues without truncation, got data=%+v warnings=%+v", env2.Data, env2.Warnings)
+	}
+
+	// 3. --all-subtitles on older engine preserves 5 cues with SUBTITLE_EXPAND_UNSUPPORTED warning
+	app3, out3 := makeApp(false)
+	if code := app3.Run(context.Background(), []string{"search", "--json", "--all-subtitles", "cue"}); code != output.ExitOK {
+		t.Fatalf("expected exit 0 fallback, got %d (%s)", code, out3.String())
+	}
+	var env3 struct {
+		Ok       bool             `json:"ok"`
+		Data     SearchData       `json:"data"`
+		Warnings []output.Warning `json:"warnings"`
+	}
+	_ = json.Unmarshal(out3.Bytes(), &env3)
+	if !env3.Ok || len(env3.Data.Items[0].SubtitleMatches) != 5 || len(env3.Warnings) != 1 || env3.Warnings[0].Code != "SUBTITLE_EXPAND_UNSUPPORTED" {
+		t.Fatalf("expected fallback warning, got data=%+v warnings=%+v", env3.Data, env3.Warnings)
+	}
+
+	// 4. --history-id 42 fetches all 7 cues directly
+	app4, out4 := makeApp(true)
+	if code := app4.Run(context.Background(), []string{"search", "--json", "--history-id", "42", "cue"}); code != output.ExitOK {
+		t.Fatalf("expected exit 0 for --history-id, got %d (%s)", code, out4.String())
+	}
+	var env4 struct {
+		Ok   bool                      `json:"ok"`
+		Data HistorySubtitleSearchData `json:"data"`
+	}
+	_ = json.Unmarshal(out4.Bytes(), &env4)
+	if !env4.Ok || env4.Data.HistoryID != 42 || env4.Data.Count != 7 || env4.Data.Truncated || !env4.Data.SubtitleMatches[6].FileExists {
+		t.Fatalf("unexpected --history-id payload: %+v", env4.Data)
+	}
+
+	// 5. --history-id on older engine returns SUBTITLE_DETAIL_UNSUPPORTED (exit 4)
+	app5, out5 := makeApp(false)
+	if code := app5.Run(context.Background(), []string{"search", "--json", "--history-id", "42", "cue"}); code != output.ExitUnsupportedOrParse {
+		t.Fatalf("expected exit 4 on older engine, got %d (%s)", code, out5.String())
+	}
+	var errEnv output.Envelope
+	_ = json.Unmarshal(out5.Bytes(), &errEnv)
+	if errEnv.Error == nil || errEnv.Error.Code != "SUBTITLE_DETAIL_UNSUPPORTED" {
+		t.Fatalf("expected SUBTITLE_DETAIL_UNSUPPORTED, got %+v", errEnv)
+	}
+
+	// 6. Reject invalid --history-id or combining with --limit (exit 2)
+	app6, out6 := makeApp(true)
+	if code := app6.Run(context.Background(), []string{"search", "--json", "--history-id", "42", "--limit", "5", "cue"}); code != output.ExitInvalidArgs {
+		t.Fatalf("expected exit 2 for conflicting flags, got %d (%s)", code, out6.String())
+	}
+}

@@ -18,15 +18,16 @@ import (
 )
 
 type sseMockBroker struct {
-	mu           sync.Mutex
-	sseConnected bool
-	pipeW        *io.PipeWriter
-	parseCalled  bool
-	dlCalls      int
-	lastDLReq    engine.DownloadRequest
-	videoToEmit  engine.ParsedVideo
-	emitOverride func(w *io.PipeWriter, jobID string)
-	dlFailErr    error
+	mu              sync.Mutex
+	sseConnected    bool
+	pipeW           *io.PipeWriter
+	parseCalled     bool
+	dlCalls         int
+	lastDLReq       engine.DownloadRequest
+	videoToEmit     engine.ParsedVideo
+	emitOverride    func(w *io.PipeWriter, jobID string)
+	dlFailErr       error
+	cloudStatusJSON string
 }
 
 func (b *sseMockBroker) RoundTrip(r *http.Request) (*http.Response, error) {
@@ -56,6 +57,12 @@ func (b *sseMockBroker) RoundTrip(r *http.Request) (*http.Response, error) {
 		switch req.Method {
 		case "capabilities":
 			return jsonResp(http.StatusOK, `{"result":{"engineVersion":"2.7.0","httpRpc":true,"sse":true,"subtitleSearch":true,"clientRequestId":true,"readOnlyParse":true,"isolateParseEvents":true,"subtitleStatus":true}}`), nil
+
+		case "cloudStatus":
+			if b.cloudStatusJSON != "" {
+				return jsonResp(http.StatusOK, b.cloudStatusJSON), nil
+			}
+			return jsonResp(http.StatusOK, `{"error":"未知的方法：cloudStatus"}`), nil
 
 		case "detectLinks":
 			var p struct {
@@ -525,5 +532,86 @@ func TestDownloadAudioOnlySelectionAndValidation(t *testing.T) {
 	_ = json.Unmarshal(noAudioOut.Bytes(), &errEnv)
 	if errEnv.Ok || errEnv.Error == nil || errEnv.Error.Code != "QUALITY_UNAVAILABLE" {
 		t.Fatalf("expected QUALITY_UNAVAILABLE, got %+v", errEnv)
+	}
+}
+
+func TestDownloadCoverAndCloudUploadOptIn(t *testing.T) {
+	// 1. --cover + --cloud-upload when cloud is NOT ready -> fail fast CLOUD_NOT_READY (exit 4, 0 parse/download)
+	brokerNotReady := &sseMockBroker{
+		videoToEmit:     sampleParsedVideo(),
+		cloudStatusJSON: `{"result":{"enabled":false,"keepLocal":true,"activeProvider":"gdrive","selectedProviders":["gdrive"],"readyProviders":[],"ready":false,"supportsDir":false,"gdrive":{"available":false,"connected":false},"jobs":[]}}`,
+	}
+	var out1 bytes.Buffer
+	app1 := &App{
+		Stdout:    &out1,
+		Stderr:    &bytes.Buffer{},
+		LookupEnv: envLookup(map[string]string{"SIFT_TOKEN": "tok-dl", "SIFT_PORT": "18787"}),
+		Transport: brokerNotReady,
+	}
+	if code := app1.Run(context.Background(), []string{"download", "--json", "--cover", "--cloud-upload", "http://127.0.0.1:18080/lesson.html"}); code != output.ExitUnsupportedOrParse {
+		t.Fatalf("expected exit 4 for CLOUD_NOT_READY, got %d (%s)", code, out1.String())
+	}
+	if brokerNotReady.parseCalled || brokerNotReady.dlCalls != 0 {
+		t.Fatalf("must fail before parse/download when cloud target not ready")
+	}
+	var errEnv output.Envelope
+	_ = json.Unmarshal(out1.Bytes(), &errEnv)
+	if errEnv.Error == nil || errEnv.Error.Code != "CLOUD_NOT_READY" {
+		t.Fatalf("expected CLOUD_NOT_READY, got %+v", errEnv)
+	}
+
+	// 2. --cover + --cloud-upload when cloud is ready with keepLocal=false -> succeeds with warning & targets
+	brokerReady := &sseMockBroker{
+		videoToEmit:     sampleParsedVideo(),
+		cloudStatusJSON: `{"result":{"enabled":true,"keepLocal":false,"activeProvider":"rclone","selectedProviders":["rclone","quark"],"readyProviders":["rclone","quark"],"ready":true,"supportsDir":true,"rclone":{"available":true,"ready":true},"quark":{"available":true,"connected":true},"jobs":[]}}`,
+	}
+	var out2 bytes.Buffer
+	app2 := &App{
+		Stdout:    &out2,
+		Stderr:    &bytes.Buffer{},
+		LookupEnv: envLookup(map[string]string{"SIFT_TOKEN": "tok-dl", "SIFT_PORT": "18787"}),
+		Transport: brokerReady,
+	}
+	if code := app2.Run(context.Background(), []string{"download", "--json", "--cover", "--cloud-upload", "http://127.0.0.1:18080/lesson.html"}); code != output.ExitOK {
+		t.Fatalf("expected exit 0, got %d (%s)", code, out2.String())
+	}
+	if brokerReady.lastDLReq.SaveCover == nil || !*brokerReady.lastDLReq.SaveCover {
+		t.Fatalf("expected saveCover=true, got %v", brokerReady.lastDLReq.SaveCover)
+	}
+	if brokerReady.lastDLReq.CloudUpload == nil || !*brokerReady.lastDLReq.CloudUpload {
+		t.Fatalf("expected cloudUpload=true, got %v", brokerReady.lastDLReq.CloudUpload)
+	}
+	var env2 struct {
+		Ok       bool             `json:"ok"`
+		Data     DownloadData     `json:"data"`
+		Warnings []output.Warning `json:"warnings"`
+	}
+	_ = json.Unmarshal(out2.Bytes(), &env2)
+	if !env2.Ok || !env2.Data.CoverRequested || !env2.Data.CloudUploadRequested || len(env2.Data.CloudTargets) != 2 {
+		t.Fatalf("unexpected download cloud data: %+v", env2.Data)
+	}
+	if len(env2.Warnings) != 1 || env2.Warnings[0].Code != "CLOUD_DELETE_LOCAL_ENABLED" {
+		t.Fatalf("expected CLOUD_DELETE_LOCAL_ENABLED warning, got %+v", env2.Warnings)
+	}
+
+	// 3. --cloud-upload on older engine without cloudStatus -> succeeds with CLOUD_STATUS_UNVERIFIED warning
+	brokerLegacy := &sseMockBroker{videoToEmit: sampleParsedVideo()}
+	var out3 bytes.Buffer
+	app3 := &App{
+		Stdout:    &out3,
+		Stderr:    &bytes.Buffer{},
+		LookupEnv: envLookup(map[string]string{"SIFT_TOKEN": "tok-dl", "SIFT_PORT": "18787"}),
+		Transport: brokerLegacy,
+	}
+	if code := app3.Run(context.Background(), []string{"download", "--json", "--cloud-upload", "http://127.0.0.1:18080/lesson.html"}); code != output.ExitOK {
+		t.Fatalf("expected exit 0 on legacy engine fallback, got %d (%s)", code, out3.String())
+	}
+	var env3 struct {
+		Ok       bool             `json:"ok"`
+		Warnings []output.Warning `json:"warnings"`
+	}
+	_ = json.Unmarshal(out3.Bytes(), &env3)
+	if !env3.Ok || len(env3.Warnings) != 1 || env3.Warnings[0].Code != "CLOUD_STATUS_UNVERIFIED" {
+		t.Fatalf("expected CLOUD_STATUS_UNVERIFIED warning, got %+v", env3)
 	}
 }

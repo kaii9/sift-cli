@@ -224,6 +224,10 @@ func buildTestCLIBinary(t *testing.T) string {
 }
 
 func startRealEngine(t *testing.T, engineBin string) (port int, token string, dataDir string, cfgPath string) {
+	return startRealEngineWithConfig(t, engineBin, nil)
+}
+
+func startRealEngineWithConfig(t *testing.T, engineBin string, extraCfg map[string]any) (port int, token string, dataDir string, cfgPath string) {
 	t.Helper()
 	dataDir = t.TempDir()
 	defaultDL := filepath.Join(dataDir, "default-downloads")
@@ -231,8 +235,24 @@ func startRealEngine(t *testing.T, engineBin string) (port int, token string, da
 		t.Fatal(err)
 	}
 	// Pre-seed isolated config.json inside temp dataDir so engine never touches host downloads or plays sounds.
-	engineCfg := fmt.Sprintf(`{"download_dir":%q,"notify_sound":false,"notify_done":false,"open_dir_when_done":false,"save_danmaku":true,"burn_danmaku":true,"cloud_upload":false,"sub_langs":"all"}`, defaultDL)
-	if err := os.WriteFile(filepath.Join(dataDir, "config.json"), []byte(engineCfg), 0o600); err != nil {
+	cfgMap := map[string]any{
+		"download_dir":       defaultDL,
+		"notify_sound":       false,
+		"notify_done":        false,
+		"open_dir_when_done": false,
+		"save_danmaku":       true,
+		"burn_danmaku":       true,
+		"cloud_upload":       false,
+		"sub_langs":          "all",
+	}
+	for k, v := range extraCfg {
+		cfgMap[k] = v
+	}
+	engineCfgBytes, err := json.Marshal(cfgMap)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dataDir, "config.json"), engineCfgBytes, 0o600); err != nil {
 		t.Fatal(err)
 	}
 
@@ -366,6 +386,28 @@ func startWorkshopMediaServer(t *testing.T, engineBin string) *fixtureServer {
 </video>
 `
 	if err := os.WriteFile(filepath.Join(siteDir, "lesson.html"), []byte(html), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// Page with 7 matching subtitle cues ("Aperture") to verify v2.8.1 historySubtitleMatches expansion.
+	manyVTT := "WEBVTT\n\n" +
+		"00:00:01.000 --> 00:00:02.000\nAperture lesson cue one\n\n" +
+		"00:00:02.000 --> 00:00:03.000\nAperture lesson cue two\n\n" +
+		"00:00:03.000 --> 00:00:04.000\nAperture lesson cue three\n\n" +
+		"00:00:04.000 --> 00:00:05.000\nAperture lesson cue four\n\n" +
+		"00:00:05.000 --> 00:00:06.000\nAperture lesson cue five\n\n" +
+		"00:00:06.000 --> 00:00:07.000\nAperture lesson cue six\n\n" +
+		"00:00:07.000 --> 00:00:08.000\nAperture lesson cue seven\n"
+	if err := os.WriteFile(filepath.Join(siteDir, "ManyCues.vtt"), []byte(manyVTT), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	manyHTML := `<!doctype html><title>Aperture Deep Dive</title>
+<video controls>
+  <source src="/Workshop.mp4" type="video/mp4">
+  <track kind="subtitles" srclang="en" src="/ManyCues.vtt" label="English">
+</video>
+`
+	if err := os.WriteFile(filepath.Join(siteDir, "manycues.html"), []byte(manyHTML), 0o644); err != nil {
 		t.Fatal(err)
 	}
 
@@ -537,9 +579,16 @@ func TestX01RealEngineEndToEndAcceptance(t *testing.T) {
 					SubtitleStatus     bool `json:"subtitleStatus"`
 				} `json:"capabilities"`
 				EngineSettings *struct {
-					MaxConcurrent  int `json:"maxConcurrent"`
-					SpeedLimitKBPS int `json:"speedLimitKbps"`
+					MaxConcurrent    int    `json:"maxConcurrent"`
+					SpeedLimitKBPS   int    `json:"speedLimitKbps"`
+					FilenameTemplate string `json:"filenameTemplate"`
+					Subfolder        string `json:"subfolder"`
 				} `json:"engineSettings"`
+				Cloud *struct {
+					Enabled   bool `json:"enabled"`
+					KeepLocal bool `json:"keepLocal"`
+					Ready     bool `json:"ready"`
+				} `json:"cloud"`
 			} `json:"data"`
 		}
 		if err := json.Unmarshal([]byte(res.Stdout), &env); err != nil {
@@ -551,11 +600,14 @@ func TestX01RealEngineEndToEndAcceptance(t *testing.T) {
 		if env.Data.Capabilities == nil || !env.Data.Capabilities.SubtitleSearch || !env.Data.Capabilities.ClientRequestID || !env.Data.Capabilities.ReadOnlyParse {
 			t.Fatalf("expected full engine capabilities in doctor response: %s", res.Stdout)
 		}
-		if env.Data.EngineSettings == nil || env.Data.EngineSettings.MaxConcurrent <= 0 {
-			t.Fatalf("expected non-empty engineSettings in doctor response: %s", res.Stdout)
+		if env.Data.EngineSettings == nil || env.Data.EngineSettings.MaxConcurrent <= 0 || env.Data.EngineSettings.FilenameTemplate == "" {
+			t.Fatalf("expected non-empty engineSettings with naming in doctor response: %s", res.Stdout)
 		}
-		t.Logf("doctor OK: engineVersion=%s capabilities=full maxConcurrent=%d speedLimitKbps=%d",
-			env.Data.EngineVersion, env.Data.EngineSettings.MaxConcurrent, env.Data.EngineSettings.SpeedLimitKBPS)
+		if env.Data.Cloud == nil {
+			t.Fatalf("expected v2.8.2 cloud summary in doctor response: %s", res.Stdout)
+		}
+		t.Logf("doctor OK: engineVersion=%s capabilities=full maxConcurrent=%d naming=%s/%s cloudReady=%v",
+			env.Data.EngineVersion, env.Data.EngineSettings.MaxConcurrent, env.Data.EngineSettings.FilenameTemplate, env.Data.EngineSettings.Subfolder, env.Data.Cloud.Ready)
 
 		// Empty-library search must now report subtitleSearch="supported" via capabilities RPC!
 		emptySearch := runCLI(t, cliBin, nil, "search", "--json", "--config", cfgPath, "--", "NothingYet")
@@ -1183,5 +1235,260 @@ func TestX01RealEngineEndToEndAcceptance(t *testing.T) {
 			t.Fatalf("expected exactly 1 task added across two identical --request-id calls")
 		}
 		t.Logf("post-submit disconnect & --request-id idempotency verified: SUBMISSION_UNKNOWN (exit 5), forwarded=%d, idem taskId=%s", gotForwards, e1.Data.TaskID)
+	})
+
+	// =========================================================================
+	// 7. Sift v2.8.1 Deep Subtitle Search (5-cue truncation -> --all-subtitles & --history-id)
+	// =========================================================================
+	t.Run("DeepSubtitleSearchV281", func(t *testing.T) {
+		manyURL := fx.server.URL + "/manycues.html"
+		manyDir := filepath.Join(outRoot, "many-cues")
+		dlRes := runCLI(t, cliBin, nil, "download", "--json", "--config", cfgPath, "--subtitle", "--output", manyDir, "--", manyURL)
+		if dlRes.ExitCode != 0 {
+			t.Fatalf("download manycues failed: rc=%d out=%s err=%s", dlRes.ExitCode, dlRes.Stdout, dlRes.Stderr)
+		}
+		var dlEnv struct {
+			Data struct {
+				TaskID string `json:"taskId"`
+			} `json:"data"`
+		}
+		_ = json.Unmarshal([]byte(dlRes.Stdout), &dlEnv)
+		waitRes := runCLI(t, cliBin, nil, "tasks", "--wait", "--poll-interval", "200ms", "--wait-timeout", "60s", "--json", "--config", cfgPath, dlEnv.Data.TaskID)
+		if waitRes.ExitCode != 0 {
+			t.Fatalf("tasks --wait manycues failed: rc=%d out=%s", waitRes.ExitCode, waitRes.Stdout)
+		}
+		var taskEnv struct {
+			Data struct {
+				Status    string `json:"status"`
+				HistoryID int64  `json:"historyId"`
+			} `json:"data"`
+		}
+		_ = json.Unmarshal([]byte(waitRes.Stdout), &taskEnv)
+		if taskEnv.Data.Status != "done" || taskEnv.Data.HistoryID <= 0 {
+			t.Fatalf("expected done task with historyId > 0, got: %s", waitRes.Stdout)
+		}
+
+		// Default search returns 5 cues and marks subtitleMatchesTruncated=true
+		rDefault := runCLI(t, cliBin, nil, "search", "--json", "--config", cfgPath, "--", "Aperture lesson")
+		if rDefault.ExitCode != 0 {
+			t.Fatalf("search default failed: %s", rDefault.Stdout)
+		}
+		var defEnv struct {
+			Ok   bool `json:"ok"`
+			Data struct {
+				Items []struct {
+					HistoryID                int64 `json:"historyId"`
+					SubtitleMatches          []any `json:"subtitleMatches"`
+					SubtitleMatchesTruncated bool  `json:"subtitleMatchesTruncated"`
+				} `json:"items"`
+			} `json:"data"`
+		}
+		_ = json.Unmarshal([]byte(rDefault.Stdout), &defEnv)
+		if !defEnv.Ok || len(defEnv.Data.Items) != 1 || len(defEnv.Data.Items[0].SubtitleMatches) != 5 || !defEnv.Data.Items[0].SubtitleMatchesTruncated {
+			t.Fatalf("expected 5 truncated cues on default search, got: %s", rDefault.Stdout)
+		}
+
+		// --all-subtitles expands all 7 cues and clears truncation
+		rAll := runCLI(t, cliBin, nil, "search", "--json", "--all-subtitles", "--config", cfgPath, "--", "Aperture lesson")
+		if rAll.ExitCode != 0 {
+			t.Fatalf("search --all-subtitles failed: %s", rAll.Stdout)
+		}
+		var allEnv struct {
+			Ok   bool `json:"ok"`
+			Data struct {
+				Items []struct {
+					SubtitleMatches          []any `json:"subtitleMatches"`
+					SubtitleMatchesTruncated bool  `json:"subtitleMatchesTruncated"`
+				} `json:"items"`
+			} `json:"data"`
+		}
+		_ = json.Unmarshal([]byte(rAll.Stdout), &allEnv)
+		if !allEnv.Ok || len(allEnv.Data.Items) != 1 || len(allEnv.Data.Items[0].SubtitleMatches) != 7 || allEnv.Data.Items[0].SubtitleMatchesTruncated {
+			t.Fatalf("expected 7 expanded cues without truncation, got: %s", rAll.Stdout)
+		}
+
+		// --history-id fetches all 7 cues directly via historySubtitleMatches RPC
+		rDetail := runCLI(t, cliBin, nil, "search", "--json", "--history-id", strconv.FormatInt(taskEnv.Data.HistoryID, 10), "--config", cfgPath, "--", "Aperture lesson")
+		if rDetail.ExitCode != 0 {
+			t.Fatalf("search --history-id failed: %s", rDetail.Stdout)
+		}
+		var detEnv struct {
+			Ok   bool `json:"ok"`
+			Data struct {
+				HistoryID       int64 `json:"historyId"`
+				Count           int   `json:"count"`
+				Truncated       bool  `json:"truncated"`
+				SubtitleMatches []struct {
+					Text       string `json:"text"`
+					FileExists bool   `json:"fileExists"`
+				} `json:"subtitleMatches"`
+			} `json:"data"`
+		}
+		_ = json.Unmarshal([]byte(rDetail.Stdout), &detEnv)
+		if !detEnv.Ok || detEnv.Data.HistoryID != taskEnv.Data.HistoryID || detEnv.Data.Count != 7 || detEnv.Data.Truncated || !detEnv.Data.SubtitleMatches[6].FileExists {
+			t.Fatalf("expected 7 verified cues from --history-id, got: %s", rDetail.Stdout)
+		}
+		t.Logf("v2.8.1 deep subtitle search verified: default=5 (truncated), --all-subtitles=7, --history-id=%d -> 7 cues", taskEnv.Data.HistoryID)
+	})
+
+	// =========================================================================
+	// 8. Sift v2.8.1 Custom Naming + v2.8.2 Multi-Target Cloud Sync (Real rclone shim E2E)
+	// =========================================================================
+	t.Run("CustomNamingAndCloudSyncV282", func(t *testing.T) {
+		// 8a. On unconfigured main engine: cloud status works cleanly and upload/download --cloud-upload fail fast with CLOUD_NOT_READY
+		csRes := runCLI(t, cliBin, nil, "cloud", "status", "--json", "--config", cfgPath)
+		if csRes.ExitCode != 0 || !strings.Contains(csRes.Stdout, `"ready":false`) {
+			t.Fatalf("expected cloud status ready=false on unconfigured engine, got rc=%d out=%s", csRes.ExitCode, csRes.Stdout)
+		}
+		dlCloudFail := runCLI(t, cliBin, nil, "download", "--json", "--cloud-upload", "--config", cfgPath, "--", fx.lessonURL)
+		if dlCloudFail.ExitCode != 4 || !strings.Contains(dlCloudFail.Stdout, `"CLOUD_NOT_READY"`) {
+			t.Fatalf("expected CLOUD_NOT_READY (exit 4) for download --cloud-upload, got rc=%d out=%s", dlCloudFail.ExitCode, dlCloudFail.Stdout)
+		}
+		jobMiss := runCLI(t, cliBin, nil, "cloud", "status", "--job-id", "999", "--json", "--config", cfgPath)
+		if jobMiss.ExitCode != 5 || !strings.Contains(jobMiss.Stdout, `"CLOUD_JOB_NOT_FOUND"`) {
+			t.Fatalf("expected CLOUD_JOB_NOT_FOUND (exit 5), got rc=%d out=%s", jobMiss.ExitCode, jobMiss.Stdout)
+		}
+
+		// 8b. Spin up a second isolated engine with v2.8.1 custom naming + local rclone shim to verify real upload & wait!
+		remoteDest := filepath.Join(t.TempDir(), "remote-dest")
+		_ = os.MkdirAll(remoteDest, 0o755)
+		shimPath := filepath.Join(t.TempDir(), "fake-rclone.sh")
+		shimScript := fmt.Sprintf(`#!/bin/sh
+set -eu
+DEST_ROOT=%q
+for arg in "$@"; do
+  case "$arg" in
+    version) echo "rclone v1.68.0-test"; exit 0 ;;
+    listremotes) echo "testremote: local"; exit 0 ;;
+  esac
+done
+# Parse copy / copyto args after "--"
+while [ "$#" -gt 0 ]; do
+  if [ "$1" = "--" ]; then shift; break; fi
+  shift
+done
+SRC="$1"
+TGT="${2#testremote:}"
+OUT="$DEST_ROOT/$TGT"
+if [ -d "$SRC" ]; then
+  mkdir -p "$OUT"
+  cp -R "$SRC"/. "$OUT"/
+else
+  mkdir -p "$(dirname "$OUT")"
+  cp "$SRC" "$OUT"
+fi
+exit 0
+`, remoteDest)
+		if err := os.WriteFile(shimPath, []byte(shimScript), 0o755); err != nil {
+			t.Fatal(err)
+		}
+
+		_, _, dataDir2, cfgPath2 := startRealEngineWithConfig(t, engineBin, map[string]any{
+			"filename_template": "custom",
+			"custom_filename":   "{title} [{quality}]",
+			"subfolder":         "custom",
+			"custom_subfolder":  "{platform}/{date}",
+			"cloud_providers":   []string{"rclone"},
+			"cloud_provider":    "rclone",
+			"cloud_keep_local":  true,
+			"rclone_bin":        shimPath,
+			"rclone_remote":     "testremote",
+			"rclone_base_path":  "SiftArchive",
+		})
+
+		// doctor reports custom naming + cloud ready WITHOUT leaking shimPath or "testremote"
+		doc2 := runCLI(t, cliBin, nil, "doctor", "--json", "--config", cfgPath2)
+		if doc2.ExitCode != 0 {
+			t.Fatalf("doctor2 failed: rc=%d out=%s", doc2.ExitCode, doc2.Stdout)
+		}
+		if strings.Contains(doc2.Stdout, shimPath) || strings.Contains(doc2.Stdout, "testremote") {
+			t.Fatalf("doctor2 leaked rclone host path or remote name: %s", doc2.Stdout)
+		}
+		if !strings.Contains(doc2.Stdout, `"customSubfolder":"{platform}/{date}"`) || !strings.Contains(doc2.Stdout, `"readyProviders":["rclone"]`) {
+			t.Fatalf("doctor2 missing custom naming or rclone readiness: %s", doc2.Stdout)
+		}
+
+		// Download inside the engine's download_dir so server-side isManagedOutputPath authorizes cloud upload
+		managedSubdir := filepath.Join(dataDir2, "default-downloads", "cloud-e2e")
+		dl2 := runCLI(t, cliBin, nil, "download", "--json", "--subtitle", "--output", managedSubdir, "--config", cfgPath2, "--", fx.lessonURL)
+		if dl2.ExitCode != 0 {
+			t.Fatalf("download2 failed: rc=%d out=%s", dl2.ExitCode, dl2.Stdout)
+		}
+		var dl2Env struct {
+			Data struct {
+				TaskID string `json:"taskId"`
+			} `json:"data"`
+		}
+		_ = json.Unmarshal([]byte(dl2.Stdout), &dl2Env)
+		w2 := runCLI(t, cliBin, nil, "tasks", "--wait", "--poll-interval", "200ms", "--wait-timeout", "60s", "--json", "--config", cfgPath2, dl2Env.Data.TaskID)
+		if w2.ExitCode != 0 {
+			t.Fatalf("tasks --wait2 failed: rc=%d out=%s", w2.ExitCode, w2.Stdout)
+		}
+		var t2Env struct {
+			Data struct {
+				Status string `json:"status"`
+				File   struct {
+					Path   string `json:"path"`
+					Exists bool   `json:"exists"`
+				} `json:"file"`
+				PackageDir string `json:"packageDir"`
+			} `json:"data"`
+		}
+		_ = json.Unmarshal([]byte(w2.Stdout), &t2Env)
+		today := time.Now().Format("2006-01-02")
+		if t2Env.Data.Status != "done" || !t2Env.Data.File.Exists || !strings.Contains(t2Env.Data.PackageDir, today) {
+			t.Fatalf("expected v2.8.1 custom date subfolder (%s) and existing file, got: %s", today, w2.Stdout)
+		}
+
+		// Upload completed task to rclone via `sift-cli cloud upload --task` and wait via `cloud status --wait`
+		upRes := runCLI(t, cliBin, nil, "cloud", "upload", "--json", "--task", dl2Env.Data.TaskID, "--provider", "rclone", "--config", cfgPath2)
+		if upRes.ExitCode != 0 {
+			t.Fatalf("cloud upload failed: rc=%d out=%s err=%s", upRes.ExitCode, upRes.Stdout, upRes.Stderr)
+		}
+		var upEnv struct {
+			Ok   bool `json:"ok"`
+			Data struct {
+				JobID     int64 `json:"jobId"`
+				Count     int   `json:"count"`
+				KeepLocal bool  `json:"keepLocal"`
+			} `json:"data"`
+		}
+		_ = json.Unmarshal([]byte(upRes.Stdout), &upEnv)
+		if !upEnv.Ok || upEnv.Data.JobID <= 0 || upEnv.Data.Count != 1 || !upEnv.Data.KeepLocal {
+			t.Fatalf("unexpected cloud upload response: %s", upRes.Stdout)
+		}
+
+		cwRes := runCLI(t, cliBin, nil, "cloud", "status", "--wait", "--job-id", strconv.FormatInt(upEnv.Data.JobID, 10), "--poll-interval", "100ms", "--wait-timeout", "30s", "--json", "--config", cfgPath2)
+		if cwRes.ExitCode != 0 {
+			t.Fatalf("cloud status --wait failed: rc=%d out=%s", cwRes.ExitCode, cwRes.Stdout)
+		}
+		var cwEnv struct {
+			Ok   bool `json:"ok"`
+			Data struct {
+				Status     string `json:"status"`
+				RemotePath string `json:"remotePath"`
+			} `json:"data"`
+		}
+		_ = json.Unmarshal([]byte(cwRes.Stdout), &cwEnv)
+		if !cwEnv.Ok || cwEnv.Data.Status != "done" {
+			t.Fatalf("expected cloud upload job done, got: %s", cwRes.Stdout)
+		}
+
+		// Verify uploaded media actually exists in remoteDest AND local file was preserved!
+		var uploadedFiles int
+		_ = filepath.WalkDir(remoteDest, func(p string, d os.DirEntry, err error) error {
+			if err == nil && !d.IsDir() {
+				uploadedFiles++
+			}
+			return nil
+		})
+		if uploadedFiles < 2 {
+			t.Fatalf("expected uploaded video + subtitle in remoteDest (%s), found %d files", remoteDest, uploadedFiles)
+		}
+		if _, err := os.Stat(t2Env.Data.File.Path); err != nil {
+			t.Fatalf("local file was unexpectedly deleted despite keepLocal=true: %v", err)
+		}
+		t.Logf("v2.8.1 custom naming + v2.8.2 cloud upload & wait verified: pkg=%s jobId=%d uploadedFiles=%d localPreserved=true",
+			t2Env.Data.PackageDir, upEnv.Data.JobID, uploadedFiles)
 	})
 }

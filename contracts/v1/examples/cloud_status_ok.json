@@ -1,0 +1,1 @@
+{"schemaVersion":1,"ok":true,"data":{"enabled":true,"keepLocal":true,"activeProvider":"rclone","selectedProviders":["rclone","quark"],"readyProviders":["rclone"],"ready":true,"supportsDir":true,"providers":{"gdrive":{"available":false,"connected":false,"ready":false},"quark":{"available":true,"connected":false,"ready":false},"rclone":{"available":true,"ready":true}},"jobs":[]}}

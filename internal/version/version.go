@@ -8,12 +8,12 @@ const (
 	MinEngineVersion = "2.7.0"
 
 	// RecommendedEngineVersion is the current Sift Engine release verified against this CLI.
-	RecommendedEngineVersion = "2.8.0"
+	RecommendedEngineVersion = "2.8.2"
 )
 
 var (
 	// ClientVersion may be overridden via -ldflags at build time.
-	ClientVersion = "0.3.0"
+	ClientVersion = "0.4.0"
 	Commit        = "dev"
 	BuildDate     = "unknown"
 )

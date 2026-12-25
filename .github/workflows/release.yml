@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Release tag (leave empty to use v<ClientVersion>, e.g. v0.3.0)'
+        description: 'Release tag (leave empty to use v<ClientVersion>, e.g. v0.4.0)'
         required: false
         default: ''
       draft:
@@ -28,10 +28,11 @@ jobs:
       matrix:
         os: [macos-latest, windows-latest, ubuntu-latest]
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@v6
+      - uses: actions/setup-go@v6
         with:
           go-version: '1.25.x'
+          cache: false
       - name: Check formatting
         shell: bash
         run: test -z "$(gofmt -l .)" || (gofmt -l . && exit 1)
@@ -45,10 +46,11 @@ jobs:
     needs: [verify]
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@v6
+      - uses: actions/setup-go@v6
         with:
           go-version: '1.25.x'
+          cache: false
       - name: Resolve version and build all 6 platform archives
         id: build
         run: |
@@ -83,14 +85,15 @@ jobs:
           cat > release-notes.md << EOF
           # Sift CLI ${TAG}
 
-          Standalone, zero-dependency Go CLI bridge for [Sift (析流) v2.8.0+](https://github.com/kaii9/sift-download-every-link/releases/latest) and [Sift Agent Skill](https://github.com/kaii9/sift-skill) (JSON contract \`schemaVersion: 1\`).
+          Standalone, zero-dependency Go CLI bridge for [Sift (析流) v2.8.x](https://github.com/kaii9/sift-download-every-link/releases/latest) and [Sift Agent Skill](https://github.com/kaii9/sift-skill) (JSON contract \`schemaVersion: 1\`).
 
           ## Highlights
-          - Verified against Sift Engine **v2.8.0** (parse cache, multi-connection native streams, concurrent subtitle/danmaku post-processing, Tailscale companion \`127.0.0.1\` loopback listener, and global speed limit).
-          - \`sift-cli doctor --json\`: surfaces safe \`engineSettings\` (\`maxConcurrent\`, \`speedLimitKbps\`) alongside \`capabilities\` without ever exposing proxy/cookie/API-key secrets.
-          - \`sift-cli download --audio [--audio-format best|mp3|aac|opus]\`: audio-only and MP3 extraction.
-          - \`sift-cli tasks --wait [--poll-interval 2s] [--wait-timeout 10m] <TASK_ID>\`: built-in safe polling with disk verification and \`WAIT_TIMEOUT\` warning.
-          - Full 6-target archives matching Sift v2.8.0 (\`darwin/arm64\`, \`darwin/amd64\`, \`windows/amd64\`, \`windows/arm64\`, \`linux/amd64\`, \`linux/arm64\`) + \`SHA256SUMS.txt\`.
+          - Verified against Sift Engine **v2.8.2** (backward compatible with \`>= 2.7.0\`): supports v2.8.1 custom naming rules & per-recording deep subtitle search, plus v2.8.2 unified multi-target cloud sync (Google Drive, Quark Drive, rclone).
+          - \`sift-cli doctor --json\`: surfaces safe \`engineSettings\` (concurrency, speed limit, v2.8.1 naming/subfolder templates) and sanitized v2.8.2 \`cloud\` readiness summary with zero secret, PII, or host rclone path leakage.
+          - \`sift-cli search --all-subtitles\` & \`--history-id <ID>\`: retrieves up to 100 matching subtitle cues via v2.8.1 \`historySubtitleMatches\` (and flags 5-cue truncation via \`subtitleMatchesTruncated\`).
+          - \`sift-cli cloud status [--wait --job-id <ID>]\` & \`sift-cli cloud upload (--task <ID> | --path <P>) [--provider gdrive|quark|rclone]\`: inspect sanitized multi-target cloud sync readiness/jobs and trigger safe managed uploads (\`keepLocal: true\` by default, \`SUBMISSION_UNKNOWN\` disconnect safety).
+          - \`sift-cli download --cover\` & \`--cloud-upload\`: opt-in cover thumbnail saving and post-download multi-target cloud archive with \`CLOUD_NOT_READY\` preflight.
+          - Full 6-target archives (\`darwin/arm64\`, \`darwin/amd64\`, \`windows/amd64\`, \`windows/arm64\`, \`linux/amd64\`, \`linux/arm64\`) + \`SHA256SUMS.txt\`.
           EOF
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release edit "$TAG" --title "Sift CLI ${TAG}" --notes-file release-notes.md

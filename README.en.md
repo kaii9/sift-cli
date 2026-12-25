@@ -20,12 +20,12 @@ Sift Engine (kaii9/sift-download-every-link)  ← Existing engine: parsing, down
 
 | Component | Requirement | Notes |
 | --- | --- | --- |
-| `sift-cli` | `0.3.0` | JSON contract `schemaVersion: 1` (backward compatible with 0.1.0 / 0.2.0) |
-| `sift-engine` | `>= 2.7.0` (recommended: **[v2.8.0](https://github.com/kaii9/sift-download-every-link/releases/tag/v2.8.0)**) | Requires `POST /api/rpc`, `GET /api/events`, section subtitle alignment, and subtitle cue indexing; v2.8.0 adds parse cache speedup, Tailscale companion loopback listener, multi-conn native streams, and global speed limit |
+| `sift-cli` | `0.4.0` | JSON contract `schemaVersion: 1` (backward compatible with 0.1.0–0.3.0) |
+| `sift-engine` | `>= 2.7.0` (recommended: **[v2.8.1+](https://github.com/kaii9/sift-download-every-link/releases/latest)** / `2.8.2`) | Requires `POST /api/rpc`, `GET /api/events`, section subtitle alignment, and subtitle cue indexing; `v2.8.1+` adds custom naming & per-recording deep subtitle search (`historySubtitleMatches`); `v2.8.2+` adds unified multi-target cloud sync (Google Drive, Quark Drive, rclone) |
 | Go Toolchain | `Go 1.25+` | Pure Go standard library, zero external modules, `CGO_ENABLED=0` |
 | Platforms | macOS (`arm64` / `amd64`), Windows (`amd64` / `arm64`), Linux (`amd64` / `arm64`) | See [RELEASE.md](./RELEASE.md) for runtime-verified vs CI-verified vs cross-compiled status |
 
-> **Engine release note**: [Sift v2.8.0](https://github.com/kaii9/sift-download-every-link/releases/tag/v2.8.0) is officially published for macOS, Windows, and Linux (desktop & headless) with full HTTP RPC/SSE, automatic companion `127.0.0.1` loopback listener in Tailscale mode, parse cache, clipped subtitle alignment, subtitle full-text search, and global speed limit. Enable **Settings → Network & Remote** in Sift desktop or run the headless server.
+> **Engine release note**: [Sift Releases](https://github.com/kaii9/sift-download-every-link/releases/latest) ship desktop installers and Linux headless bundles with HTTP RPC/SSE, automatic `127.0.0.1` loopback listener in Tailscale mode, parse cache, custom naming rules, 100-cue per-recording subtitle search, and multi-target cloud sync. Enable **Settings → Network & Remote** in Sift desktop or run the headless server.
 
 ## Installation
 
@@ -49,14 +49,14 @@ Place the binary on your `PATH`:
 
 ```bash
 ./scripts/build-release.sh
-# Produces all 6 platform archives (darwin/windows/linux x arm64/amd64) and SHA256SUMS.txt under dist/v0.3.0/
+# Produces all 6 platform archives (darwin/windows/linux x arm64/amd64) and SHA256SUMS.txt under dist/v0.4.0/
 ```
 
 ## Local Configuration & Security
 
 `sift-cli` connects **exclusively to `127.0.0.1`**, refuses HTTP redirects, and bypasses proxy environment variables for loopback traffic. Passing tokens via CLI flags (`--token`) is explicitly rejected to avoid leaking secrets in process lists.
 
-1. Start Sift v2.8.0 desktop with access enabled in **Settings → Network & Remote** (all 4 modes—Tailscale, LAN, Cloudflare Tunnel, and Localhost—automatically listen on `127.0.0.1`; click **Copy CLI Config** directly), or launch the Linux headless server:
+1. Start Sift desktop with access enabled in **Settings → Network & Remote** (all 4 modes—Tailscale, LAN, Cloudflare Tunnel, and Localhost—automatically listen on `127.0.0.1`; click **Copy CLI Config** directly), or launch the Linux headless server:
    ```bash
    SIFT_WEB_TOKEN="<your-local-token>" ./start.sh -http 127.0.0.1:8787
    ```
@@ -93,7 +93,7 @@ Global flags (accepted before or after subcommands and positional arguments):
 - `-h, --help`: Show help
 
 ### `sift-cli doctor`
-Read-only health, auth, capability (`capabilities`), and safe engine runtime settings check (`engineSettings.maxConcurrent`, `speedLimitKbps`—never reads or exposes proxy/cookie/API-key secrets).
+Read-only health, auth, capability (`capabilities`), safe engine runtime settings (`engineSettings`: concurrency, speed limit, and v2.8.1 naming/subfolder rules), and sanitized v2.8.2 cloud readiness (`cloud`)—never exposes tokens, proxy credentials, cookies, emails, nicknames, UIDs, or local host rclone binary/config paths.
 ```bash
 sift-cli doctor --json
 ```
@@ -114,7 +114,9 @@ Flags:
 - `-q, --quality <cap>`: Max resolution cap (`1080p`, `720p`, `480p`, `2k`, `4k`, etc.). Chooses the highest **known** resolution `<= cap`; fails with `QUALITY_UNAVAILABLE` (exit `4`) if unsatisfied. Omit to use the engine's preferred video option. Cannot be combined with `--audio`.
 - `--audio` / `--audio-format <best|mp3|aac|opus>`: Download audio-only track (`--audio-format` implies `--audio`; supports original track or `mp3` conversion via bundled FFmpeg).
 - `--subtitle`: Request best-effort subtitle download (automatically trimmed and time-shifted for clips; primary video is preserved with a warning if subtitles are unavailable).
-- `-o, --output <dir>`: Custom output directory.
+- `--cover`: Also save the cover thumbnail image alongside the media (default: `false`).
+- `--cloud-upload`: Opt-in auto-sync after download completes (default: `false`; preflights `cloudStatus.ready` on Sift `v2.8.2+` and fails fast with `CLOUD_NOT_READY` if no target is ready).
+- `-o, --output <dir>`: Custom output directory (Sift `v2.8.1+` applies configured subfolder/naming rules inside this folder).
 - `--start <sec>` and `--end <sec>`: Paired finite timestamps (`0 <= start < end`, bounded by known duration). Uses `--precise` keyframe cutting by default.
 - `--precise=false`: Opt into fast keyframe cutting.
 - `--overwrite`: Allow overwriting existing output files.
@@ -144,14 +146,32 @@ sift-cli tasks --wait --wait-timeout 60s --json vid-42
 ```
 
 ### `sift-cli search [flags] <TEXT>`
-Searches the local Sift library by title, uploader, platform, and indexed subtitle cues (`startMs`, `endMs`, `timecode`, `fileExists`). Distinguishes genuine zero hits from engines without subtitle indexing.
+Searches the local Sift library by title, uploader, platform, and indexed subtitle cues (`startMs`, `endMs`, `timecode`, `fileExists`). Marks `subtitleMatchesTruncated: true` when an item hits the default 5-cue preview limit.
+
+Deep subtitle flags (Sift `v2.8.1+`):
+- `--all-subtitles`: Automatically expands any 5-cue truncated item up to 100 cues via `historySubtitleMatches` (falls back cleanly with `SUBTITLE_EXPAND_UNSUPPORTED` on `< 2.8.1`).
+- `--history-id <ID>`: Fetches up to 100 matching subtitle cues within a single recording (`data.subtitleMatches`, `data.count`, `data.truncated`). Cannot be combined with `--limit`, `--content-type`, `--source`, or `--all-subtitles`.
+
 ```bash
 sift-cli search --json -- 'Shutter priority'
-sift-cli search --json --limit 10 --content-type video -- 'Camera exposure'
+sift-cli search --all-subtitles --json -- 'Aperture lesson'
+sift-cli search --history-id 42 --json -- 'Aperture lesson'
+```
+
+### `sift-cli cloud <status|upload> [flags]` (Sift `v2.8.2+`)
+Inspects sanitized multi-target cloud sync readiness & jobs (Google Drive, Quark Drive, rclone) or submits a completed local Sift artifact for upload. Account logins, OAuth keys, and rclone configs remain desktop-only; emails, nicknames, UIDs, and host rclone binary/config paths are strictly omitted.
+
+- `sift-cli cloud status [--job-id <ID>] [--wait] [--poll-interval 2s] [--wait-timeout 10m] --json`: Inspect cloud readiness/jobs or wait on a specific upload job (returns exit `0` + `WAIT_TIMEOUT` on timeout).
+- `sift-cli cloud upload (--task <TASK_ID> | --path <PATH>) [--provider gdrive,quark,rclone] [--keep-local=true|false] --json`: Submits a managed upload ONCE (**defaults to `keepLocal: true`**; returns non-retryable `SUBMISSION_UNKNOWN` exit `5` on post-submit disconnect).
+
+```bash
+sift-cli cloud status --json
+sift-cli cloud upload --json --task vid-42 --provider rclone
+sift-cli cloud status --wait --job-id 1 --wait-timeout 60s --json
 ```
 
 ### `sift-cli version`
-Prints client version, protocol version, and minimum engine version.
+Prints client version, protocol version, minimum engine version, and recommended engine version.
 
 ## Exit Codes & Contract
 

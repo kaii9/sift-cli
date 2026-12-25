@@ -29,17 +29,20 @@ type SelectedOptionData struct {
 
 // DownloadData is the structured JSON payload returned immediately upon successful download submission.
 type DownloadData struct {
-	TaskID            string             `json:"taskId"`
-	Status            string             `json:"status"`
-	Title             string             `json:"title"`
-	Platform          string             `json:"platform"`
-	URL               string             `json:"url"`
-	SelectedOption    SelectedOptionData `json:"selectedOption"`
-	SubtitleRequested bool               `json:"subtitleRequested"`
-	Section           []float64          `json:"section,omitempty"`
-	Precise           bool               `json:"precise,omitempty"`
-	OutDir            string             `json:"outDir,omitempty"`
-	ClientRequestID   string             `json:"clientRequestId,omitempty"`
+	TaskID               string             `json:"taskId"`
+	Status               string             `json:"status"`
+	Title                string             `json:"title"`
+	Platform             string             `json:"platform"`
+	URL                  string             `json:"url"`
+	SelectedOption       SelectedOptionData `json:"selectedOption"`
+	SubtitleRequested    bool               `json:"subtitleRequested"`
+	CoverRequested       bool               `json:"coverRequested,omitempty"`
+	CloudUploadRequested bool               `json:"cloudUploadRequested,omitempty"`
+	CloudTargets         []string           `json:"cloudTargets,omitempty"`
+	Section              []float64          `json:"section,omitempty"`
+	Precise              bool               `json:"precise,omitempty"`
+	OutDir               string             `json:"outDir,omitempty"`
+	ClientRequestID      string             `json:"clientRequestId,omitempty"`
 }
 
 func (a *App) runDownload(ctx context.Context, rawArgs []string) int {
@@ -48,6 +51,8 @@ func (a *App) runDownload(ctx context.Context, rawArgs []string) int {
 		{Name: "audio", Alias: "audio-only", TakesVal: false},
 		{Name: "audio-format", TakesVal: true},
 		{Name: "subtitle", Alias: "subtitles", TakesVal: false},
+		{Name: "cover", TakesVal: false},
+		{Name: "cloud-upload", TakesVal: false},
 		{Name: "output", Alias: "o", TakesVal: true},
 		{Name: "start", TakesVal: true},
 		{Name: "end", TakesVal: true},
@@ -261,6 +266,45 @@ func (a *App) runDownload(ctx context.Context, rawArgs []string) int {
 	}
 	targetURL := detected.VideoURLs[0]
 
+	saveSubs := parsed.Bools["subtitle"]
+	saveCover := parsed.Bools["cover"]
+	saveDanmaku := false
+	cloudUpload := parsed.Bools["cloud-upload"]
+	var cloudTargets []string
+	var warnings []output.Warning
+
+	if cloudUpload {
+		cs, supported, clErr := client.CloudStatus(ctx)
+		if clErr != nil {
+			return a.fail(parsed.Global.JSON, clErr, cfg.Token)
+		}
+		if supported {
+			if !cs.Ready {
+				return a.fail(parsed.Global.JSON, output.NewError(
+					"CLOUD_NOT_READY",
+					"no cloud sync target is ready in Sift; configure Google Drive, Quark Drive, or rclone in Sift Account Center → Cloud Archive first",
+					output.ExitUnsupportedOrParse,
+					false,
+				).WithDetails(map[string]any{
+					"selectedProviders": cs.SelectedProviders,
+					"readyProviders":    cs.ReadyProviders,
+				}), cfg.Token)
+			}
+			cloudTargets = cs.ReadyProviders
+			if !cs.KeepLocal {
+				warnings = append(warnings, output.Warning{
+					Code:    "CLOUD_DELETE_LOCAL_ENABLED",
+					Message: "Sift is configured with keepLocal=false; local output will be moved to Trash after all cloud targets finish uploading",
+				})
+			}
+		} else {
+			warnings = append(warnings, output.Warning{
+				Code:    "CLOUD_STATUS_UNVERIFIED",
+				Message: "connected Sift Engine (< 2.8.2) does not expose unified cloudStatus; requested cloudUpload without readiness preflight",
+			})
+		}
+	}
+
 	// Step 2: Establish SSE first, then call parse, and wait for matching jobId.
 	parseCtx, cancelParse := context.WithTimeout(ctx, parseTimeout)
 	defer cancelParse()
@@ -306,12 +350,6 @@ func (a *App) runDownload(ctx context.Context, rawArgs []string) int {
 		return a.fail(parsed.Global.JSON, qselErr, cfg.Token)
 	}
 
-	saveSubs := parsed.Bools["subtitle"]
-	saveCover := false
-	saveDanmaku := false
-	cloudUpload := false
-
-	var warnings []output.Warning
 	if saveSubs && !video.HasSubs {
 		warnings = append(warnings, output.Warning{
 			Code:    "NO_SUBTITLES_DETECTED",
@@ -368,11 +406,14 @@ func (a *App) runDownload(ctx context.Context, rawArgs []string) int {
 			AudioCodec:      chosen.AudioCodec,
 			Convert:         chosen.Convert,
 		},
-		SubtitleRequested: saveSubs,
-		Section:           section,
-		Precise:           precise,
-		OutDir:            firstNonEmpty(task.PackageDir, task.OutDir, absOutDir),
-		ClientRequestID:   firstNonEmpty(task.ClientRequestID, clientReqID),
+		SubtitleRequested:    saveSubs,
+		CoverRequested:       saveCover,
+		CloudUploadRequested: cloudUpload,
+		CloudTargets:         cloudTargets,
+		Section:              section,
+		Precise:              precise,
+		OutDir:               firstNonEmpty(task.PackageDir, task.OutDir, absOutDir),
+		ClientRequestID:      firstNonEmpty(task.ClientRequestID, clientReqID),
 	}
 
 	if parsed.Global.JSON {
@@ -591,6 +632,8 @@ Flags:
   --audio                  Download audio-only track instead of video
   --audio-format <fmt>     Audio format: best, mp3, aac, opus (implies --audio)
   --subtitle               Download subtitles (best-effort; video preserved if missing)
+  --cover                  Also save the cover thumbnail image alongside the media
+  --cloud-upload           Auto-sync completed output to Sift's ready cloud target(s) (default: false)
   -o, --output <dir>       Custom output directory
   --start <sec>            Clip start time in seconds (must pair with --end)
   --end <sec>              Clip end time in seconds (must pair with --start)
