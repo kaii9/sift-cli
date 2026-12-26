@@ -1,6 +1,8 @@
 # Sift CLI (`sift-cli`)
 
-**中文** · [English](./README.en.md) · 协议契约 [contracts/v1/contract.md](./contracts/v1/contract.md) · 验收记录 [RELEASE.md](./RELEASE.md)
+**v0.4.1** · [手动配置](#manual) · [AI 配置提示词](#agent) · [验证与排错](#verify)
+
+**中文** · [English](./README.en.md) · 协议契约 [contracts/v1/contract.md](https://github.com/kaii9/sift-cli/blob/main/contracts/v1/contract.md) · 验收记录 [RELEASE.md](https://github.com/kaii9/sift-cli/blob/main/RELEASE.md)
 
 `sift-cli` 是面向 [Sift（析流）](https://github.com/kaii9/sift-download-every-link) 本机下载引擎的纯 Go、零第三方依赖跨平台命令行工具，同时作为 [Sift Skill (`kaii9/sift-skill`)](https://github.com/kaii9/sift-skill) 与 AI Agent（Codex、Claude Code、Antigravity 等）操作本机 Sift 引擎的稳定协议桥接层。
 
@@ -22,10 +24,10 @@ Sift Engine (kaii9/sift-download-every-link)  ← 复用既有引擎：解析、
 
 | 组件 | 要求 | 说明 |
 | --- | --- | --- |
-| `sift-cli` | `0.4.0` | JSON 输出协议 `schemaVersion: 1`（向后兼容 0.1.0–0.3.0） |
+| `sift-cli` | `0.4.1` | JSON 输出协议 `schemaVersion: 1`（向后兼容 0.1.0–0.4.0） |
 | `sift-engine` | `>= 2.7.0`（推荐 **[v2.8.1+](https://github.com/kaii9/sift-download-every-link/releases/latest)** / `2.8.2`） | 需包含 `POST /api/rpc`、`GET /api/events`、片段字幕对齐与字幕全文索引；`v2.8.1+` 新增自定义命名与单视频深度字幕检索（`historySubtitleMatches`），`v2.8.2+` 新增多目标云端归档（Google Drive / 夸克网盘 / rclone） |
 | Go 构建环境 | `Go 1.25+` | 纯标准库，零外部依赖，`CGO_ENABLED=0` |
-| 支持平台 | macOS (`arm64` / `amd64`)、Windows (`amd64` / `arm64`)、Linux (`amd64` / `arm64`) | 详见 [RELEASE.md](./RELEASE.md) 中的实机验收、CI 验证与交叉编译标注 |
+| 支持平台 | macOS (`arm64` / `amd64`)、Windows (`amd64` / `arm64`)、Linux (`amd64` / `arm64`) | 详见 [RELEASE.md](https://github.com/kaii9/sift-cli/blob/main/RELEASE.md) 中的实机验收、CI 验证与交叉编译标注 |
 
 > **兼容性说明**：[Sift 最新版](https://github.com/kaii9/sift-download-every-link/releases/latest) 提供全平台桌面端与 Linux 无头服务端包，支持本机 HTTP RPC/SSE、Tailscale 模式伴随 `127.0.0.1` 回环监听、解析缓存、自定义文件命名、单视频 100 条字幕深度检索与多目标云端归档。使用前请开启 Sift 桌面端的「偏好设置 → 网络与手机访问」或启动无头引擎。
 
@@ -51,40 +53,86 @@ go build -trimpath -o sift-cli ./cmd/sift-cli
 
 ```bash
 ./scripts/build-release.sh
-# 生成 dist/v0.4.0/ 下的 6 平台归档（darwin/windows/linux × arm64/amd64）与 SHA256SUMS.txt
+# 生成 dist/v0.4.1/ 下的 6 平台归档（darwin/windows/linux × arm64/amd64）与 SHA256SUMS.txt
 ```
 
-## 配置本机连接与令牌
+<a id="manual"></a>
+## 手动配置
 
-`sift-cli` **仅连接 `127.0.0.1`**，禁止 HTTP 重定向，且绕过环境变量代理。令牌**禁止**通过命令行参数（`--token`）传入，避免泄露到进程列表。
+1. 在同一台电脑上启动 [Sift 桌面端](https://github.com/kaii9/sift-download-every-link/releases/latest)。在 **偏好设置 → 网络与手机访问** 开启访问。首次仅在本机使用时选 **仅本机（127.0.0.1）**。已有可用的访问模式可以保留。保持 Sift 运行。
+2. 从 [CLI Releases](https://github.com/kaii9/sift-cli/releases/latest) 下载匹配系统和处理器的包。macOS 选 darwin，Apple 芯片选 arm64，Intel 或 AMD 64 位选 amd64。用 macOS 的 `shasum -a 256 文件名`、Linux 的 `sha256sum 文件名` 或 PowerShell 的 `Get-FileHash 文件名` 与同版 `SHA256SUMS.txt` 对照。解压后将可执行文件放入用户 PATH，重开终端，执行 `sift-cli version --json`。
+3. 运行 `sift-cli doctor --json`。若已连接并认证，直接跳到[验证](#verify)。首次配置时，在 Sift 点击 **复制 CLI 配置**，将完整 JSON 粘贴到下面的本地编辑器。保留实际端口（默认 8787）和令牌。请勿粘贴到聊天、终端命令行或代码仓库，保存后清空剪贴板。
 
-1. 启动 Sift 桌面端并在「偏好设置 → 网络与手机访问」开启访问（**Tailscale / 局域网 / Cloudflare 隧道 / 仅本机** 4 种模式均自动提供本机 `127.0.0.1` 回环监听，可直接点击「复制 CLI 配置」生成 JSON），或以无头服务端启动：
-   ```bash
-   # Linux 无头服务端包（解压 Sift-*-linux-*-headless.tar.gz 后）：
-   SIFT_WEB_TOKEN="<your-local-token>" ./start.sh -http 127.0.0.1:8787
-   ```
-2. 创建受限权限配置文件（推荐）：
-   - **macOS**：`~/Library/Application Support/sift-cli/config.json`（也支持 `~/.config/sift-cli/config.json`）
-   - **Linux**：`~/.config/sift-cli/config.json`
-   - **Windows**：`%APPDATA%\sift-cli\config.json`
-   ```json
-   {
-     "port": 8787,
-     "token": "<your-local-token>"
-   }
-   ```
-   在 macOS/Linux 上**必须**收紧权限（否则 CLI 会以 `INSECURE_CONFIG` 拒绝读取）：
-   ```bash
-   chmod 600 "$HOME/Library/Application Support/sift-cli/config.json"
-   ```
-3. 也支持通过环境变量注入（适合测试或临时会话，会覆盖默认配置文件）：
-   - `SIFT_TOKEN`：本机访问令牌
-   - `SIFT_PORT`：回环端口（默认 `8787`）
-   - `SIFT_CONFIG`：自定义配置文件路径
-4. 验证连通性（只读，不修改任何设置，输出绝不回显令牌）：
-   ```bash
-   sift-cli doctor --json
-   ```
+| OS | config.json |
+| --- | --- |
+| macOS | `~/Library/Application Support/sift-cli/config.json` |
+| Linux | `~/.config/sift-cli/config.json` |
+| Windows | `%APPDATA%\sift-cli\config.json` |
+
+**macOS / Linux** 在终端运行下列命令。已有文件时先核对路径，避免覆盖。nano 中按 Ctrl+O、回车保存，再按 Ctrl+X 退出。
+
+```bash
+dir="$HOME/.config/sift-cli"
+if [ "$(uname -s)" = Darwin ]; then
+  dir="$HOME/Library/Application Support/sift-cli"
+fi
+mkdir -p "$dir" && (umask 077 && touch "$dir/config.json") &&
+  chmod 600 "$dir/config.json" && nano "$dir/config.json"
+```
+
+**Windows PowerShell** 使用当前用户的应用数据目录。记事本中保存为 UTF-8 的 `config.json`，避免附加 `.txt`。
+
+```powershell
+$dir = Join-Path $env:APPDATA 'sift-cli'
+New-Item -ItemType Directory -Force -Path $dir | Out-Null
+$file = Join-Path $dir 'config.json'
+if (-not (Test-Path $file)) { New-Item -ItemType File -Path $file | Out-Null }
+notepad.exe $file
+```
+
+**无头模式** 在 Linux 服务端本机通过安全的环境变量注入 `SIFT_WEB_TOKEN`，运行 `./start.sh -http 127.0.0.1:8787`。CLI 配置文件使用相同的端口和令牌，格式为 `{"port":8787,"token":"替换为本机令牌"}`。CLI 仅连接回环地址，拒绝重定向并绕过环境代理。可用 `SIFT_CONFIG` 指定配置路径，`SIFT_PORT` 和 `SIFT_TOKEN` 可覆盖文件值。不要传 `--token`。
+
+<a id="agent"></a>
+## 让 AI Agent 配置
+
+将下面整段发给能操作本机文件和终端的 Agent。需要安装技能时保留第二段，只用 CLI 时删掉第二段。遇到凭据步骤时，自己在本地编辑器中粘贴并保存，然后回复「已保存，请继续验证」。
+
+```text
+请在这台电脑上配置 Sift。先检查系统、架构、PATH 和已有的 sift-cli。
+缺少 CLI 时，从 https://github.com/kaii9/sift-cli/releases/latest 下载匹配的包，
+对照 SHA256SUMS.txt 校验后安装到用户 PATH。保留现有可用配置，不覆盖文件。
+
+请从 https://github.com/kaii9/sift-skill/releases/latest 下载并校验技能包，
+把 skills/sift 安装到当前客户端的技能目录。若无法确定客户端，请先问我。
+检查目标下直接存在 sift/SKILL.md，告诉我如何重新加载。
+
+运行 sift-cli doctor --json。若未认证，指导我在 Sift 开启仅本机访问并复制 CLI 配置。
+请创建当前用户专用的配置目录和缺失的空文件，macOS/Linux 文件权限设为 600，
+打开本地编辑器让我自行粘贴并保存。不要读取剪贴板、输出配置内容、索要令牌或更换令牌。
+保存后重新运行 doctor。认证成功后仅用 inspect --probe --json 测试下方视频，
+报告版本、连接和认证状态、视频标题和可用画质。不要下载媒体或上传文件。
+https://www.youtube.com/watch?v=jNQXAC9IVRw
+```
+
+<a id="verify"></a>
+## 验证与排错
+
+```bash
+sift-cli doctor --json
+sift-cli inspect --probe --json -- 'https://www.bilibili.com/video/BV1vs411M7aT/'
+sift-cli inspect --probe --json -- 'https://www.youtube.com/watch?v=jNQXAC9IVRw'
+```
+
+`doctor` 应返回 `schemaVersion: 1`，且 `ok`、`data.connected`、`data.authenticated` 均为 `true`。普通 `inspect` 只分类，`--probe` 会访问视频页并返回 `data.probe.title` 和 `options`。两者都不会创建下载任务。
+
+| 现象 | 处理方法 |
+| --- | --- |
+| 找不到命令 | 检查 PATH，重开终端和 Agent 客户端。 |
+| `TOKEN_MISSING` / `INVALID_CONFIG` | 核对路径、文件扩展名及 JSON，检查是否设置了其他 `SIFT_CONFIG`。 |
+| `INSECURE_CONFIG` | 对实际配置文件执行 `chmod 600`。 |
+| `AUTH_FAILED` | 检查是否有旧的环境变量覆盖配置，重新复制当前 CLI 配置。 |
+| `ENGINE_UNREACHABLE` | 确认 Sift 正在运行、访问已开启且端口一致。 |
+| 认证通过但探测失败 | 检查站点网络、登录状态和 `data.capabilities.readOnlyParse`。 |
 
 ## 命令与参数参考
 
@@ -194,7 +242,7 @@ sift-cli cloud status --wait --job-id 1 --wait-timeout 60s --json
 
 ## 退出码与 JSON 协议
 
-详见 [contracts/v1/contract.md](./contracts/v1/contract.md) 与 [contracts/v1/examples/](./contracts/v1/examples/)：
+详见 [contracts/v1/contract.md](https://github.com/kaii9/sift-cli/blob/main/contracts/v1/contract.md) 与 [contracts/v1/examples/](./contracts/v1/examples/)：
 
 | 退出码 | 含义 |
 | --- | --- |

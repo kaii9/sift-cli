@@ -1,6 +1,8 @@
 # Sift CLI (`sift-cli`)
 
-[中文](./README.md) · **English** · JSON Contract [contracts/v1/contract.md](./contracts/v1/contract.md) · Release Report [RELEASE.md](./RELEASE.md)
+**v0.4.1** · [Manual setup](#manual) · [AI setup prompt](#agent) · [Verify and troubleshoot](#verify)
+
+[中文](./README.md) · **English** · JSON Contract [contracts/v1/contract.md](https://github.com/kaii9/sift-cli/blob/main/contracts/v1/contract.md) · Release Report [RELEASE.md](https://github.com/kaii9/sift-cli/blob/main/RELEASE.md)
 
 `sift-cli` is a standalone, zero-dependency Go CLI bridge for the local [Sift (析流)](https://github.com/kaii9/sift-download-every-link) download engine. It powers [Sift Skill (`kaii9/sift-skill`)](https://github.com/kaii9/sift-skill) so AI agents (Codex, Claude Code, Antigravity, and other Agent Skills clients) can inspect links, download authorized single-webpage videos or precise time-range clips with aligned subtitles, track tasks, and search the local Sift library—all locally with no cloud server or extra LLM API keys.
 
@@ -20,10 +22,10 @@ Sift Engine (kaii9/sift-download-every-link)  ← Existing engine: parsing, down
 
 | Component | Requirement | Notes |
 | --- | --- | --- |
-| `sift-cli` | `0.4.0` | JSON contract `schemaVersion: 1` (backward compatible with 0.1.0–0.3.0) |
+| `sift-cli` | `0.4.1` | JSON contract `schemaVersion: 1` (backward compatible with 0.1.0–0.4.0) |
 | `sift-engine` | `>= 2.7.0` (recommended: **[v2.8.1+](https://github.com/kaii9/sift-download-every-link/releases/latest)** / `2.8.2`) | Requires `POST /api/rpc`, `GET /api/events`, section subtitle alignment, and subtitle cue indexing; `v2.8.1+` adds custom naming & per-recording deep subtitle search (`historySubtitleMatches`); `v2.8.2+` adds unified multi-target cloud sync (Google Drive, Quark Drive, rclone) |
 | Go Toolchain | `Go 1.25+` | Pure Go standard library, zero external modules, `CGO_ENABLED=0` |
-| Platforms | macOS (`arm64` / `amd64`), Windows (`amd64` / `arm64`), Linux (`amd64` / `arm64`) | See [RELEASE.md](./RELEASE.md) for runtime-verified vs CI-verified vs cross-compiled status |
+| Platforms | macOS (`arm64` / `amd64`), Windows (`amd64` / `arm64`), Linux (`amd64` / `arm64`) | See [RELEASE.md](https://github.com/kaii9/sift-cli/blob/main/RELEASE.md) for runtime-verified vs CI-verified vs cross-compiled status |
 
 > **Engine release note**: [Sift Releases](https://github.com/kaii9/sift-download-every-link/releases/latest) ship desktop installers and Linux headless bundles with HTTP RPC/SSE, automatic `127.0.0.1` loopback listener in Tailscale mode, parse cache, custom naming rules, 100-cue per-recording subtitle search, and multi-target cloud sync. Enable **Settings → Network & Remote** in Sift desktop or run the headless server.
 
@@ -49,39 +51,88 @@ Place the binary on your `PATH`:
 
 ```bash
 ./scripts/build-release.sh
-# Produces all 6 platform archives (darwin/windows/linux x arm64/amd64) and SHA256SUMS.txt under dist/v0.4.0/
+# Produces all 6 platform archives (darwin/windows/linux x arm64/amd64) and SHA256SUMS.txt under dist/v0.4.1/
 ```
 
-## Local Configuration & Security
+<a id="manual"></a>
+## Manual setup
 
-`sift-cli` connects **exclusively to `127.0.0.1`**, refuses HTTP redirects, and bypasses proxy environment variables for loopback traffic. Passing tokens via CLI flags (`--token`) is explicitly rejected to avoid leaking secrets in process lists.
+1. Start [Sift desktop](https://github.com/kaii9/sift-download-every-link/releases/latest) on the same computer. Enable access in **Settings → Network & Remote**. Choose **Localhost Only (127.0.0.1)** for a new local setup. Keep an existing working mode if you have one. Leave Sift running.
+2. Get the matching archive from [CLI Releases](https://github.com/kaii9/sift-cli/releases/latest). Choose darwin for macOS, arm64 for Apple silicon, and amd64 for 64-bit Intel or AMD. Compare the result of `shasum -a 256 FILE` on macOS, `sha256sum FILE` on Linux or `Get-FileHash FILE` in PowerShell with the matching entry in `SHA256SUMS.txt`. Extract the executable to a directory on your user PATH. Open a new terminal and run `sift-cli version --json`.
+3. Run `sift-cli doctor --json`. If connected and authenticated, skip to [verification](#verify). Otherwise, click **Copy CLI Config** in Sift and paste the entire JSON into the local editor below. Keep the actual port (default 8787) and token. Keep credentials out of chat, command lines and source control. Clear the clipboard after saving.
 
-1. Start Sift desktop with access enabled in **Settings → Network & Remote** (all 4 modes—Tailscale, LAN, Cloudflare Tunnel, and Localhost—automatically listen on `127.0.0.1`; click **Copy CLI Config** directly), or launch the Linux headless server:
-   ```bash
-   SIFT_WEB_TOKEN="<your-local-token>" ./start.sh -http 127.0.0.1:8787
-   ```
-2. Create a restricted-permission config file (recommended):
-   - **macOS**: `~/Library/Application Support/sift-cli/config.json` (fallback: `~/.config/sift-cli/config.json`)
-   - **Linux**: `~/.config/sift-cli/config.json`
-   - **Windows**: `%APPDATA%\sift-cli\config.json`
-   ```json
-   {
-     "port": 8787,
-     "token": "<your-local-token>"
-   }
-   ```
-   Restrict permissions on macOS/Linux (required; broader modes fail with `INSECURE_CONFIG`):
-   ```bash
-   chmod 600 "$HOME/Library/Application Support/sift-cli/config.json"
-   ```
-3. Environment variable overrides (useful for isolated sessions/tests):
-   - `SIFT_TOKEN`: local access token
-   - `SIFT_PORT`: loopback port (default `8787`)
-   - `SIFT_CONFIG`: explicit path to config JSON file
-4. Verify connectivity (read-only; never echoes the token):
-   ```bash
-   sift-cli doctor --json
-   ```
+| OS | config.json |
+| --- | --- |
+| macOS | `~/Library/Application Support/sift-cli/config.json` |
+| Linux | `~/.config/sift-cli/config.json` |
+| Windows | `%APPDATA%\sift-cli\config.json` |
+
+**macOS / Linux** — Run these commands in a terminal. Check any existing file before editing. In nano, press Ctrl+O, Enter to save, then Ctrl+X to exit.
+
+```bash
+dir="$HOME/.config/sift-cli"
+if [ "$(uname -s)" = Darwin ]; then
+  dir="$HOME/Library/Application Support/sift-cli"
+fi
+mkdir -p "$dir" && (umask 077 && touch "$dir/config.json") &&
+  chmod 600 "$dir/config.json" && nano "$dir/config.json"
+```
+
+**Windows PowerShell** — Use your account's application data directory. Save as UTF-8 in Notepad and check that the file is named `config.json` without a trailing `.txt`.
+
+```powershell
+$dir = Join-Path $env:APPDATA 'sift-cli'
+New-Item -ItemType Directory -Force -Path $dir | Out-Null
+$file = Join-Path $dir 'config.json'
+if (-not (Test-Path $file)) { New-Item -ItemType File -Path $file | Out-Null }
+notepad.exe $file
+```
+
+**Headless Linux** — On the server itself, supply `SIFT_WEB_TOKEN` through a secure environment and run `./start.sh -http 127.0.0.1:8787`. Use the same port and token in the CLI file, following `{"port":8787,"token":"replace-locally"}`. The CLI connects only to loopback, rejects redirects and bypasses environment proxies. Use `SIFT_CONFIG` for a custom file path. `SIFT_PORT` and `SIFT_TOKEN` override file values. Never pass `--token`.
+
+<a id="agent"></a>
+## Set up with an AI agent
+
+Paste this prompt into an agent with local file and terminal access. Omit the second paragraph for CLI-only use. When prompted, paste the configuration into your local editor yourself, save it and reply “Saved. Please continue verification.”
+
+```text
+Set up Sift on this computer. Check the OS, architecture, PATH and existing sift-cli.
+If missing, download the matching archive from https://github.com/kaii9/sift-cli/releases/latest,
+verify it against SHA256SUMS.txt and install it on my user PATH. Preserve existing files and settings.
+
+Download and verify the package from https://github.com/kaii9/sift-skill/releases/latest.
+Install skills/sift in this client's skills directory. Ask me if the client is unclear.
+Verify the destination contains sift/SKILL.md directly and explain how to reload it.
+
+Run sift-cli doctor --json. If authentication is missing, guide me through enabling
+Localhost Only in Sift and clicking Copy CLI Config. Create a private config directory
+and an empty file if missing, set file mode 600 on macOS/Linux and open a local editor
+so I can paste and save the JSON. Do not read the clipboard, print the file, ask for or rotate tokens.
+After I save, rerun doctor. Once authenticated, use only inspect --probe --json on the video below.
+Report versions, connection and authentication status, title and quality options.
+Do not download media or upload files.
+https://www.youtube.com/watch?v=jNQXAC9IVRw
+```
+
+<a id="verify"></a>
+## Verification and troubleshooting
+
+```bash
+sift-cli doctor --json
+sift-cli inspect --probe --json -- 'https://www.bilibili.com/video/BV1vs411M7aT/'
+sift-cli inspect --probe --json -- 'https://www.youtube.com/watch?v=jNQXAC9IVRw'
+```
+
+Expect `schemaVersion: 1` and all three fields `ok`, `data.connected` and `data.authenticated` set to `true`. Plain `inspect` classifies the link. Adding `--probe` fetches the page and reports `data.probe.title` and `options`. Neither command queues a download.
+
+| Symptom | Action |
+| --- | --- |
+| Command missing | Check PATH and reopen both the terminal and the agent client. |
+| `TOKEN_MISSING` / `INVALID_CONFIG` | Check the path, extension, JSON and any custom `SIFT_CONFIG`. |
+| `INSECURE_CONFIG` | Run `chmod 600` on the actual config file. |
+| `AUTH_FAILED` | Check for stale environment overrides and copy the current CLI config again. |
+| `ENGINE_UNREACHABLE` | Check that Sift is running with access enabled on the same port. |
+| Probe fails after authentication | Check site connectivity, login status and `data.capabilities.readOnlyParse`. |
 
 ## Command Reference
 
@@ -175,7 +226,7 @@ Prints client version, protocol version, minimum engine version, and recommended
 
 ## Exit Codes & Contract
 
-See [contracts/v1/contract.md](./contracts/v1/contract.md) and golden fixtures in [contracts/v1/examples/](./contracts/v1/examples/):
+See [contracts/v1/contract.md](https://github.com/kaii9/sift-cli/blob/main/contracts/v1/contract.md) and golden fixtures in [contracts/v1/examples/](./contracts/v1/examples/):
 - `0`: Success (`ok: true`; for `tasks <id>`, always inspect `data.status`)
 - `2`: Invalid arguments, range, quality, disallowed `--token`, or malformed config
 - `3`: Engine unreachable, redirect blocked, missing token, insecure config permissions, or 401/403 auth failure

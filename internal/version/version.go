@@ -13,7 +13,7 @@ const (
 
 var (
 	// ClientVersion may be overridden via -ldflags at build time.
-	ClientVersion = "0.4.0"
+	ClientVersion = "0.4.1"
 	Commit        = "dev"
 	BuildDate     = "unknown"
 )

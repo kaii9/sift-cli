@@ -1,5 +1,17 @@
 READY
 
+# Sift CLI v0.4.1
+
+[中文配置教程](https://github.com/kaii9/sift-cli/blob/v0.4.1/README.md#manual) · [English setup guide](https://github.com/kaii9/sift-cli/blob/v0.4.1/README.en.md#manual)
+
+本次更新在发布包中提供中英文手动配置教程、可直接复制的 AI Agent 提示词、认证排错步骤，以及 B 站和 YouTube 只读探测示例。已有配置可继续使用。
+
+Both READMEs now include manual setup, a copyable AI agent prompt, authentication troubleshooting and read-only Bilibili and YouTube checks. Existing configurations continue to work.
+
+Sift CLI v0.4.1 · Sift Agent Skill v0.3.1 · Sift Engine v2.8.2 · JSON schema v1
+
+---
+
 # Sift CLI v0.4.0 Release & Acceptance Report
 
 - **Date**: 2026-12-26
